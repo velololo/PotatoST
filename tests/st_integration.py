@@ -3,6 +3,7 @@
     python tests/st_integration.py /path/to/SillyTavern
     python tests/st_integration.py --profiles /path/to/SillyTavern
 
+Set POTATOST_PREVIOUS to a 0.1.0 checkout to exercise a real save migration.
 Requires git, Python Playwright, Chromium and Node.js. Uses temporary copies,
 a read-only loopback Git fixture and a local deterministic Kobold stand-in.
 """
@@ -24,6 +25,7 @@ from playwright.sync_api import sync_playwright
 
 
 SOURCE = Path(__file__).resolve().parents[1]
+PREVIOUS = os.environ.get('POTATOST_PREVIOUS')
 HOST = '127.0.0.1'
 RESPONSE = 'This is a local integration test response.'
 
@@ -75,10 +77,11 @@ def snapshot(repository, revision):
 
     if revision == 1:
         repository.mkdir(parents=True)
-        for file in ('index.js', 'manifest.json', 'style.css', 'Nunito.ttf', 'OFL-Nunito.txt'):
-            shutil.copy(SOURCE / file, repository)
-        shutil.copytree(SOURCE / 'src', repository / 'src')
         git('init', '-b', 'testing')
+    source = Path(PREVIOUS).resolve() if PREVIOUS and revision == 1 else SOURCE
+    for file in ('index.js', 'manifest.json', 'style.css', 'Nunito.ttf', 'OFL-Nunito.txt'):
+        shutil.copy(source / file, repository)
+    shutil.copytree(source / 'src', repository / 'src', dirs_exist_ok=True)
     (repository / 'revision.txt').write_text(str(revision))
     git('add', '.')
     git('-c', 'user.name=Local Test', '-c', 'user.email=test@example.invalid',
@@ -195,6 +198,10 @@ def exercise(browser, origin, endpoint, fixture):
     assert balance.inner_text() == saved
     button('close').click()
 
+    if PREVIOUS:
+        prefix = 'PotatoST/st%3Adefault-user/'
+        old = page.evaluate('key=>localStorage.getItem(key)', prefix+'save')
+        assert json.loads(old)['version']==2 and json.loads(old)['potato']['used'] > 0
     snapshot(fixture.repository, 2)
     result = context("""
         const response = await fetch('/api/extensions/update', {
@@ -209,6 +216,16 @@ def exercise(browser, origin, endpoint, fixture):
     open_wand()
     assert balance.inner_text() == saved, (balance.inner_text(),saved)
     assert mask.get_attribute('d') == skin
+    if PREVIOUS:
+        assert page.evaluate('key=>localStorage.getItem(key)',prefix+'pre-v3') == old
+        new = json.loads(page.evaluate('key=>localStorage.getItem(key)',prefix+'save'))
+        assert new['version']==3 and 'mode' not in new['settings']
+        for field in ('balance','cycle','manual','auto','lifetime','potato'):
+            assert new[field] == json.loads(old)[field]
+        assert page.locator('#potatost-root [data-action=mode]').count()==0
+        peel()
+        page.wait_for_function('previous=>document.querySelector("#potatost-root").shadowRoot.querySelector(".skin-mask").getAttribute("d")!==previous',arg=skin)
+        print('PASS 0.1.0 update, initial skin, stats, archive, next click', flush=True)
     assert mimes and all('javascript' in mime for mime in mimes)
     assert len(fixture.prompts) == 1
     context("const m=await import('/scripts/extensions.js'); await m.disableExtension('third-party/PotatoST',false)")

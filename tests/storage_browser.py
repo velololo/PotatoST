@@ -57,13 +57,13 @@ def exercise(browser, origin, fallback):
     assert b.evaluate(status) == 'busy'
     assert a.evaluate("""() => {
         const s = store.state;
-        s.balance = s.lifetime = s.manual = s.cycle = 15n * engine.UNIT;
+        s.balance = s.lifetime = s.manual = s.cycle = engine.PRODUCERS[0].cost;
         engine.click(s, () => .5);
         return engine.buy(s, 'granny') && store.save();
     }""")
     a.evaluate('() => { time += 10000; store.close(); }')
-    assert b.evaluate('async () => { time += 15000; return String(await store.open()); }') == '1000000'
-    assert b.evaluate('String(store.state.balance)') == '3000000'
+    assert b.evaluate('async () => { time += 15000; return String(await store.open()); }') == '1150000'
+    assert b.evaluate('String(store.state.balance)') == '3450000'
     assert b.evaluate('store.state.potato.used > 0')
     a.evaluate('time += 5000')
     assert a.evaluate(status) == 'busy'
@@ -71,7 +71,7 @@ def exercise(browser, origin, fallback):
     b.reload()
     initialize(b, fallback, start + 15_000)
     assert b.evaluate('async () => String(await store.open())') == '0'
-    assert b.evaluate('String(store.state.balance)') == '3000000'
+    assert b.evaluate('String(store.state.balance)') == '3450000'
 
     # Fill only this disposable context. A synthetic image makes the next
     # snapshot grow, requiring more quota than replacing a same-sized item.
@@ -100,7 +100,7 @@ def exercise(browser, origin, fallback):
     # Deliberate external corruption happens after releasing the lock.
     a.wait_for_function("localStorage.getItem(keys.main) === '{'")
     assert a.evaluate(status) == 'ready'
-    assert a.evaluate('store.recovered && store.state.balance === 3n * engine.UNIT')
+    assert a.evaluate('store.recovered && store.state.balance === 15n * engine.PRODUCERS[0].rate')
     for _ in range(10):
         a.evaluate('store.close()')
         assert a.evaluate(status) == 'ready'

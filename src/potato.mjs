@@ -1,3 +1,4 @@
+import { skinSpans } from './peeling.mjs';
 import { FIRST_SEED } from './config.mjs';
 import { GRID, RESOLUTION, shape, randomSource } from './shape.mjs';
 
@@ -26,7 +27,8 @@ function gradient(id, palette, override) {
 
 // Bake all remaining runs into a single SVG mask path, regardless of the
 // number of pointer events, strokes or the size of the production batch.
-function maskPath({ spans }) {
+function maskPath(potato) {
+    const spans = skinSpans(potato);
     if (!spans) return `M0 0H${GRID}V${GRID}H0Z`;
     let path = '';
     for (let i = 0; i < spans.length; i += 2) {

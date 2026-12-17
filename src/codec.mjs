@@ -1,12 +1,13 @@
-import { MAX_DIGITS } from './bignumber.mjs';
-import { TOOLS, PRODUCERS, PERMANENT, UPGRADES, UPGRADE, SPECIAL } from './config.mjs';
-import { ACHIEVEMENTS } from './achievements.mjs';
+import { limit, MAX_DIGITS } from './bignumber.mjs';
+import { TOOLS, PRODUCERS, PERMANENT, UPGRADES, LEGACY_TOOLS, COMBO } from './config.mjs';
+import { startingBalance } from './economy.mjs';
+import { ACHIEVEMENTS, award } from './achievements.mjs';
 import { validPotato } from './peeling.mjs';
 import { validateSettings } from './settings.mjs';
 
-export const VERSION = 2;
-const amounts = ['balance', 'cycle', 'lifetime', 'manual', 'auto', 'starch'];
-const counters = ['resets', 'golds', 'crits'];
+export const VERSION = 3;
+const amounts = ['balance', 'cycle', 'lifetime', 'manual', 'auto', 'starch', 'earned', 'spent', 'recordCycle'];
+const counters = ['resets', 'golds', 'crits', 'clicks', 'specials'];
 const MAX_TIME = 8_640_000_000_000_000;
 
 function check(ok) {
@@ -48,6 +49,27 @@ function migrate(raw) {
         raw.remainder ??= 0;
         raw.version = 2;
     }
+    if (raw.version === 2) {
+        const tool = LEGACY_TOOLS[integer(raw.tool,LEGACY_TOOLS.length-1)];
+        raw.tool = TOOLS.findIndex(item => item.id === tool);
+        const bought = ids(raw.upgrades,UPGRADES);
+        raw.upgrades = Object.fromEntries(UPGRADES.map(u=>[u.id,Number(bought.includes(u.id))]));
+        const legacyLevels = levels(raw.permanent, [
+            {id:'capital',max:10}, {id:'muscle',max:10}, {id:'efficiency',max:10},
+            {id:'freezer',max:8}, {id:'mutation',max:5},
+        ]);
+        raw.permanent = Object.fromEntries(PERMANENT.map(u=>[u.id,legacyLevels[u.id] ?? 0]));
+        // In v2 every level cost 1, 2, ... n. Only golds were counted separately.
+        const spent = Object.values(legacyLevels).reduce((a,n)=>a + n*(n+1)/2,0);
+        check(typeof raw.starch === 'string' && raw.starch.length <= MAX_DIGITS && /^\d+$/.test(raw.starch));
+        raw.spent = String(spent);
+        raw.earned = String(limit(BigInt(raw.starch)+BigInt(spent)));
+        raw.recordCycle = '0';
+        raw.specials = raw.golds;
+        raw.clicks = raw.chain = raw.lastClick = 0;
+        check(raw.potato && (!raw.potato.used || Array.isArray(raw.potato.spans)));
+        raw.version = VERSION;
+    }
     check(raw.version === VERSION);
     return raw;
 }
@@ -60,6 +82,7 @@ export function decode(text) {
     check(typeof text === 'string' && text.length <= 8_000_000);
     const parsed = JSON.parse(text);
     record(parsed);
+    const previous = parsed.version;
     const raw = migrate(parsed);
     const state = { version: VERSION, at: integer(raw.at, MAX_TIME) };
     for (const key of amounts) {
@@ -72,18 +95,25 @@ export function decode(text) {
     state.tool = integer(raw.tool, TOOLS.length - 1);
     state.permanent = levels(raw.permanent, PERMANENT);
     state.producers = levels(raw.producers, PRODUCERS);
-    state.upgrades = ids(raw.upgrades, UPGRADES);
+    state.upgrades = levels(raw.upgrades, UPGRADES);
+    state.lastClick = integer(raw.lastClick, state.at);
+    check(Number.isFinite(raw.chain) && raw.chain >= 0 && raw.chain <= COMBO.max);
+    state.chain = raw.chain;
+    check(state.specials >= state.golds && state.recordCycle <= state.lifetime);
     state.achievements = ids(raw.achievements, ACHIEVEMENTS);
     record(raw.boosts);
-    const deadline = state.at + SPECIAL.duration;
+    // Old boosts had up to a minute left. Keep their expiry.
+    const deadline = state.at + 60_000;
     state.boosts = {
         manual: integer(raw.boosts.manual, deadline),
         production: integer(raw.boosts.production, deadline),
     };
     check(state.cycle <= state.lifetime && state.manual + state.auto === state.lifetime);
-    check(state.balance <= state.cycle + BigInt(state.permanent.capital) * UPGRADE.capital.start);
+    check(state.balance <= state.cycle + startingBalance(state));
     check(validPotato(raw.potato));
     state.potato = raw.potato;
     state.settings = validateSettings(raw.settings);
+    // Credit new milestones already evidenced by legacy statistics.
+    if (previous < VERSION) award(state);
     return state;
 }

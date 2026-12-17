@@ -1,16 +1,16 @@
 import { award } from './achievements.mjs';
 import { potatoes, increment, limit } from './bignumber.mjs';
 import { VERSION } from './codec.mjs';
-import { CRIT, FIRST_SEED, HOUR, PERMANENT, PRODUCERS, SPECIAL, WORK } from './config.mjs';
-import { criticalChance, offlineHours, passive, power, purchase, rate, specialChance } from './economy.mjs';
-import { newPotato, peelClick, peelSwipe, progress } from './peeling.mjs';
+import { COMBO, FIRST_SEED, HOUR, PERMANENT, PRODUCERS, SPECIAL, UPGRADES, WORK } from './config.mjs';
+import { criticalChance, criticalMultiplier, combo, boostDuration, goldBonus, offlineHours, passive, power, purchase, rate, specialChance } from './economy.mjs';
+import { newPotato, peelClick, progress } from './peeling.mjs';
 import { prestigeReward, resetCycle } from './prestige.mjs';
 import { defaultSettings } from './settings.mjs';
 
 export * from './config.mjs';
 export { UNIT, format, potatoes } from './bignumber.mjs';
 export { ACHIEVEMENTS, stage } from './achievements.mjs';
-export { quote, criticalChance, offlineHours, power, producerRate, rate, specialChance } from './economy.mjs';
+export { quote, criticalChance, criticalMultiplier, combo, comboBonus, goldBonus, offlineHours, power, producerRate, rate, specialChance, unlockAt } from './economy.mjs';
 export { progress, prestigeReward };
 export { encode, decode } from './codec.mjs';
 
@@ -28,7 +28,9 @@ export function createState(now = Date.now()) {
         version: VERSION, at: now,
         balance: 0n, cycle: 0n, lifetime: 0n, manual: 0n, auto: 0n, starch: 0n,
         resets: 0, crits: 0, golds: 0, remainder: 0,
-        producers: empty(PRODUCERS), tool: 0, upgrades: [], permanent: empty(PERMANENT),
+        earned: 0n, spent: 0n, recordCycle: 0n,
+        clicks: 0, specials: 0, chain: 0, lastClick: 0,
+        producers: empty(PRODUCERS), tool: 0, upgrades: empty(UPGRADES), permanent: empty(PERMANENT),
         achievements: [], boosts: { manual: 0, production: 0 },
         potato: newPotato(FIRST_SEED, 'normal'), settings: { ...defaultSettings },
     };
@@ -41,18 +43,18 @@ function credit(state, amount, source) {
     state.balance += amount;
     state.cycle += amount;
     state.lifetime += amount;
-    award(state);
+    award(state,false);
     return amount;
 }
 
 // Integrate the capped interval once. Account for the overlap with a timed
 // effect analytically and carry sub-unit fractions over to the next tick.
-export function advance(state, now = Date.now()) {
+export function advance(state, now = Date.now(), offline = false) {
     if (!validTime(now) || now <= state.at) return 0n;
     const elapsed = Math.min(now - state.at, offlineHours(state) * HOUR);
     const boosted = Math.min(elapsed, Math.max(0, state.boosts.production - state.at));
-    const weighted = BigInt(elapsed + boosted * (SPECIAL.multiplier - 1));
-    const accrued = passive(state) * weighted + BigInt(state.remainder);
+    const accrued = passive(state,offline) * BigInt(elapsed - boosted)
+        + (boosted ? rate(state,offline) * BigInt(boosted) : 0n) + BigInt(state.remainder);
     const amount = accrued / 1000n;
     state.remainder = Number(accrued % 1000n);
     state.at = now;
@@ -84,60 +86,33 @@ function nextPotato(state, random) {
     return newPotato(seed, variant, state.potato.carry);
 }
 
-// One draw per gesture. Remember its starting potato so a long motion cannot
-// accidentally harvest new potatoes on subsequent pointermove events.
-export function beginStroke(state, random = Math.random) {
-    const crit = random() < criticalChance(state);
-    return {
-        potato: state.potato, crit, random, applied: false, removed: 0,
-        work: power(state) * (crit ? CRIT.multiplier : 1),
-    };
-}
-
-function noChange() {
-    return { gained: 0n, critical: false, gold: null, changed: false };
-}
-
-function finishAction(state, stroke, count, previous) {
-    if (!count && previous === progress(state.potato)) return noChange();
-    const critical = stroke.crit && !stroke.applied;
-    stroke.applied = true;
-    if (critical) state.crits = increment(state.crits);
+// One input produces one roll, regardless of how often the display redraws.
+export function click(s, random = Math.random) {
+    const critical = random() < criticalChance(s);
+    const strength = power(s);
+    const count = peelClick(s.potato, strength * (critical ? criticalMultiplier(s) : 1));
+    s.clicks = increment(s.clicks);
+    s.chain = Math.min(COMBO.max, combo(s) + 1);
+    s.lastClick = s.at;
+    if (critical) s.crits = increment(s.crits);
     let gold = null;
     let gained = potatoes(count);
     if (count) {
-        if (state.potato.variant === 'gold') {
-            state.golds = increment(state.golds);
-            gold = pick(SPECIAL.bonuses, stroke.random);
-            const production = rate(state);
-            if (gold === 'production' && production === 0n) gold = 'bonus';
+        if (s.potato.variant !== 'normal') s.specials = increment(s.specials);
+        if (s.potato.variant === 'gold') {
+            s.golds = increment(s.golds);
+            gold = pick(SPECIAL.bonuses, random);
+            if (gold === 'production' && !passive(s)) gold = 'bonus';
             if (gold === 'bonus') {
-                gained += potatoes(SPECIAL.payout) + production * BigInt(SPECIAL.secondsOfProduction);
+                const bonus = strength / WORK * SPECIAL.payoutClicks * (100 + goldBonus(s)) / 100;
+                gained += potatoes(Math.ceil(bonus));
             } else {
-                state.boosts[gold] = state.at + SPECIAL.duration;
+                s.boosts[gold] = s.at + boostDuration(s);
             }
         }
-        state.potato = nextPotato(state, stroke.random);
-        gained = credit(state, gained, 'manual');
-    } else if (critical) {
-        award(state);
-    }
+        s.potato = nextPotato(s, random);
+        gained = credit(s, gained, 'manual');
+    } else award(s,false);
+    if (gold === 'production') award(s);
     return { gained, critical, gold, changed: true };
-}
-
-export function click(state, random = Math.random) {
-    const stroke = beginStroke(state, random);
-    const before = progress(state.potato);
-    const count = peelClick(state.potato, stroke.work);
-    return finishAction(state, stroke, count, before);
-}
-
-export function swipe(state, stroke, x1, y1, x2, y2) {
-    if (stroke.potato !== state.potato || ![x1, y1, x2, y2].every(Number.isFinite)) return noChange();
-    const before = progress(state.potato);
-    const used = state.potato.used;
-    const count = peelSwipe(state.potato, stroke.work, x1, y1, x2, y2);
-    stroke.removed += state.potato.used - used;
-    if (count && stroke.work < WORK && stroke.removed === state.potato.used) award(state, 'oneStroke');
-    return finishAction(state, stroke, count, before);
 }

@@ -1,3 +1,4 @@
+import { VERSION } from './codec.mjs';
 import { advance, createState, decode, encode } from './engine.mjs';
 
 const SAVE_MS = 5_000;
@@ -11,7 +12,7 @@ function optional(read) {
 export function storageKeys(profile) {
     if (typeof profile !== 'string' || !profile) throw new TypeError('profile');
     const prefix = 'PotatoST/' + encodeURIComponent(profile) + '/';
-    return { main: prefix + 'save', backup: prefix + 'backup', writer: prefix + 'writer' };
+    return { main: prefix + 'save', backup: prefix + 'backup', writer: prefix + 'writer', legacy: prefix + 'pre-v3' };
 }
 
 /**
@@ -47,6 +48,10 @@ export function createStore(profile, {
     let nextBackup = null;
     let unsaved = false;
     let replaceBackup = false;
+    let legacy = null;
+    let pendingArchive = null;
+    let migrated = false;
+    let clearArchive = false;
 
     function report(value) {
         if (status === value) return;
@@ -176,15 +181,19 @@ export function createStore(profile, {
     function restore() {
         if (!storage || (volatile && state)) return;
         const current = storage.getItem(keys.main);
+        legacy = storage.getItem(keys.legacy);
         if (unsaved && state && raw === current) return;
         const backup = storage.getItem(keys.backup);
         raw = current;
         unsaved = recovered = replaceBackup = false;
-        state = verified = nextBackup = null;
+        state = verified = nextBackup = pendingArchive = null;
+        migrated = clearArchive = false;
         for (const value of [current, backup]) {
             if (value === null) continue;
             try {
                 state = decode(value);
+                migrated = JSON.parse(value).version < VERSION;
+                if (migrated && !legacy) pendingArchive = value;
                 verified = value;
                 recovered = value !== current;
                 if (backup === null) nextBackup = verified;
@@ -215,11 +224,23 @@ export function createStore(profile, {
         unsaved = true;
         if (!checkWriter(true)) return false;
         try {
+            // The archive is independent of the rotating autosave. Quota failure
+            // leaves the original primary untouched, even across close/reopen.
+            if (pendingArchive && !clearArchive) {
+                storage.setItem(keys.legacy, pendingArchive);
+                legacy = pendingArchive;
+                pendingArchive = null;
+            }
             if (body !== raw || replaceBackup) {
                 storage.setItem(keys.main, body);
                 nextBackup = replaceBackup ? body : verified ?? body;
                 replaceBackup = false;
                 raw = verified = body;
+            }
+            if (clearArchive) {
+                storage.removeItem(keys.legacy);
+                legacy = pendingArchive = null;
+                clearArchive = false;
             }
             unsaved = false;
             if (nextBackup !== null) {
@@ -266,7 +287,7 @@ export function createStore(profile, {
         }
         const time = now();
         state ??= createState(time);
-        const gained = advance(state, time);
+        const gained = advance(state, time, true);
         persist();
         return active ? gained : 0n;
     }
@@ -290,19 +311,24 @@ export function createStore(profile, {
         report('closed');
     }
 
-    function replace(candidate, resetBackup) {
+    function replace(candidate, resetBackup, purge = false, original = null) {
         if (!checkWriter()) throw new Error('writer');
         if (!resetBackup && state) save();
         if (!active) throw new Error('writer');
-        const gained = advance(candidate, now());
+        const gained = advance(candidate, now(), true);
         state = candidate;
         recovered = false;
         replaceBackup = resetBackup;
+        migrated = original !== null && JSON.parse(original).version < VERSION;
+        if (migrated && !legacy && !pendingArchive) pendingArchive = original;
+        clearArchive = purge;
         persist();
         return gained;
     }
 
     return {
+        get migrated() { return migrated; },
+        get archive() { return legacy ?? pendingArchive; },
         get status() { return status; },
         get recovered() { return recovered; },
         get writable() { return active && state !== null; },
@@ -315,7 +341,13 @@ export function createStore(profile, {
             if (raw !== null) return raw;
             return storage?.getItem(keys.backup) ?? '';
         },
-        importJSON(text) { return replace(decode(text), false); },
-        reset() { return replace(createState(now()), true); },
+        importJSON(text) { return replace(decode(text), false, false, text); },
+        freshStart() {
+            if (!state) throw new Error('state');
+            const fresh = createState(now());
+            fresh.settings = { ...state.settings };
+            return replace(fresh, false);
+        },
+        reset() { return replace(createState(now()), true, true); },
     };
 }

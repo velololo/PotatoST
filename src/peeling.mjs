@@ -1,19 +1,24 @@
-import { WORK, SPECIAL, SWIPE } from './config.mjs';
+import { WORK, SPECIAL } from './config.mjs';
 import { GRID, RESOLUTION, shape } from './shape.mjs';
 
-// Each pair [a,b) is a run of still-skinned cells on one scanline, encoded
-// as y * GRID + x. No pointer events or animation timing enter the save.
+// A new save stores thousandths of work. Only old, partially peeled
+// potatoes carry a pixel mask. Keep that mask intact until completion.
+const SCALE = 1000;
+const FULL = WORK * SCALE;
+
 export function newPotato(seed, variant = 'normal', carry = 0) {
-    const potato = { seed, variant, spans: null, used: 0 };
-    if (carry > 0) {
-        const { area } = shape(seed, variant);
-        strip(potato, Math.min(area - 1, Math.round(carry * area)));
-    }
-    return potato;
+    return { seed, variant, spans: null, used: Math.min(FULL-1, Math.round(carry * FULL)) };
 }
 
 export function progress(potato) {
-    return potato.used / shape(potato.seed, potato.variant).area;
+    return potato.used / (potato.spans ? shape(potato.seed, potato.variant).area : FULL);
+}
+
+export function skinSpans(potato) {
+    if (potato.spans || !potato.used) return potato.spans;
+    const view = { ...potato, used:0 };
+    strip(view, Math.round(progress(potato) * shape(potato.seed, potato.variant).area));
+    return view.spans;
 }
 
 export function validPotato(potato) {
@@ -22,7 +27,8 @@ export function validPotato(potato) {
     if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) return false;
     if (variant !== 'normal' && !SPECIAL.variants.includes(variant)) return false;
     if (Object.keys(potato).length !== 4 || !Number.isInteger(used) || used < 0) return false;
-    if (used === 0) return spans === null;
+    if (spans === null) return used < FULL;
+    if (!used) return false;
     const original = shape(seed, variant);
     if (!Array.isArray(spans) || spans.length % 2 || !spans.length || used >= original.area) return false;
     let remaining = 0;
@@ -48,7 +54,7 @@ export function hitTest(potato, x, y) {
 }
 
 // Cut a curved ribbon off the left flank. Find the boundary that consumes
-// exactly the requested area, even after switching from a partly swiped spud.
+// exactly the requested area, including partially peeled older saves.
 const edge = Array.from({ length: GRID }, (_, y) => {
     const v = y / GRID - .5;
     return y * GRID + Math.round(GRID * (.42 * v * v - .29 * v));
@@ -84,82 +90,19 @@ function strip(potato, cells) {
     potato.used += cells;
 }
 
-function finish(potato, quantity, carry = 0) {
-    potato.spans = [];
-    potato.used = shape(potato.seed, potato.variant).area;
-    potato.carry = carry;
-    return quantity;
-}
-
 export function peelClick(potato, power) {
-    if (!Number.isSafeInteger(power) || power <= 0 || progress(potato) >= 1) return 0;
-    const { area } = shape(potato.seed, potato.variant);
-    const whole = Math.floor(power / WORK);
-    const cells = (power % WORK) * (area / WORK);
-    const sum = cells + potato.used;
-    if (whole || sum >= area) return finish(potato, whole + Math.floor(sum / area), (sum % area) / area);
-    strip(potato, cells);
-    return 0;
-}
-
-// A moving circular brush sweeps a capsule: two discs plus the two common
-// tangents. Intersect it analytically with a scanline, then round out exact
-// ties. A fast segment and any collinear subdivision erase identical cells.
-function capsule(x1, y1, x2, y2, radius) {
-    if (y1 > y2) return capsule(x2, y2, x1, y1, radius);
-    const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy);
-    const shift = dy ? radius * dx / length : 0;
-    const r2 = radius * radius;
-    return y => {
-        let left = Infinity, right = -Infinity;
-        const a = y - y1, b = y - y2;
-        if (Math.abs(a) <= radius) {
-            const off = Math.sqrt(r2 - a * a);
-            left = x1 - off;
-            right = x1 + off;
-        }
-        if (Math.abs(b) <= radius) {
-            const off = Math.sqrt(r2 - b * b);
-            left = Math.min(left, x2 - off);
-            right = Math.max(right, x2 + off);
-        }
-        if (dy && a >= shift && b <= shift) left = x1 + (a * dx - radius * length) / dy;
-        if (dy && a >= -shift && b <= -shift) right = x1 + (a * dx + radius * length) / dy;
-        return [Math.ceil(left - .5 - 1e-7), Math.floor(right - .5 + 1e-7) + 1];
-    };
-}
-
-export function peelSwipe(potato, power, x1, y1, x2, y2) {
-    if (!Number.isSafeInteger(power) || power <= 0 || progress(potato) >= 1) return 0;
-    if (![x1, y1, x2, y2].every(Number.isFinite)) return 0;
-    const initial = shape(potato.seed, potato.variant);
-    const spans = potato.spans ?? initial.spans;
-    // At base power, WORK full-length passes span even the wider variants.
-    const width = initial.width * SWIPE.overlap;
-    const radius = width * (power >= WORK ? 1 : power) / (2 * WORK);
-    const brush = capsule(x1 * RESOLUTION, y1 * RESOLUTION, x2 * RESOLUTION, y2 * RESOLUTION, radius);
-    const next = [];
-    let removed = 0;
-    for (let i = 0; i < spans.length; i += 2) {
-        const a = spans[i], b = spans[i + 1];
-        const row = Math.floor(a / GRID);
-        const [left, right] = brush(row + .5);
-        const from = Math.max(a, left + row * GRID);
-        const to = Math.min(b, right + row * GRID);
-        if (from >= to) {
-            next.push(a, b);
-            continue;
-        }
-        // An instant/batch tool still has to touch unpeeled skin.
-        if (power >= WORK) return peelClick(potato, power);
-        if (from > a) next.push(a, from);
-        if (to < b) next.push(to, b);
-        removed += to - from;
+    const work = Math.round(power * SCALE);
+    if (!Number.isSafeInteger(work) || work <= 0 || progress(potato) >= 1) return 0;
+    const sum = work + (potato.spans ? Math.min(FULL - 1, Math.round(progress(potato)*FULL)) : potato.used);
+    if (sum >= FULL) {
+        potato.spans = null;
+        potato.used = FULL;
+        potato.carry = (sum % FULL) / FULL;
+        return Math.floor(sum / FULL);
     }
-    if (!removed) return 0;
-    potato.spans = next;
-    potato.used += removed;
-    // Don't require pixel hunting around the illustrated outline.
-    if (progress(potato) >= SWIPE.completion) return finish(potato, 1);
+    if (potato.spans) {
+        const area = shape(potato.seed,potato.variant).area;
+        strip(potato, Math.round(sum * area / FULL) - potato.used);
+    } else potato.used = sum;
     return 0;
 }

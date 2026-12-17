@@ -1,12 +1,11 @@
 import * as game from './engine.mjs';
 import { createStore } from './storage.mjs';
 import { defaultSettings, validateSettings, COLORS } from './settings.mjs';
-import { layout, renderPage, refreshRows, quantities, saveButtons, control, svgArt } from './views.mjs';
+import { layout, renderPage, refreshRows, quantities, saveButtons, control, svgArt, starchAmount } from './views.mjs';
 import { translator } from './i18n.mjs';
 import { scene } from './scene.mjs';
 import { renderPotato, updatePotato } from './potato.mjs';
 import { hitTest } from './peeling.mjs';
-import { icon } from './icons.mjs';
 import { art } from './art.mjs';
 import { feedback } from './feedback.mjs';
 
@@ -44,7 +43,8 @@ export function createGame({profile, locale, standalone = false}) {
     const prefs = () => store.state?.settings || defaultSettings;
     let visible = false, paused = true, destroyed = false, opening = false;
     let page = 'tools', lastShop = 'tools', quantity = 1, compact = false;
-    let playing, lastStage, held, awards, pointer, question, previousFocus;
+    let playing, lastStage, held, awards, question, previousFocus;
+    const pointers = new Set();
     let ticker, drawFrame, ticket = 0, pageDirty = true;
 
     function reload() {
@@ -57,7 +57,8 @@ export function createGame({profile, locale, standalone = false}) {
             document.title = t('installTitle');
         }
         body.innerHTML = layout(t, standalone);
-        playing = lastStage = held = pointer = question = undefined;
+        pointers.clear();
+        playing = lastStage = held = question = undefined;
         awards = store.state?.achievements.length || 0;
         applySettings();
         storageNotice();
@@ -98,9 +99,6 @@ export function createGame({profile, locale, standalone = false}) {
         backdrop.classList.toggle('custom', !!settings.background);
         $('[data-action="size"]').outerHTML = control('size', compact?'expand':'collapse',t(compact?'maximize':'shrink'));
         $('[data-action="sound"]').outerHTML = control('sound', settings.sound?'volume':'mute', t(settings.sound?'soundOff':'soundOn'));
-        const swipe = settings.mode==='swipe';
-        $('.tip').innerHTML = icon(swipe?'swipe':'tap')+t(swipe?'hintSwipe':'hintClick')+icon('switch');
-        $('.potato').classList.toggle('swiping',swipe);
     }
 
     function showPage(id, scroll=false) {
@@ -125,6 +123,7 @@ export function createGame({profile, locale, standalone = false}) {
         if (pageDirty) {
             list.innerHTML = renderPage(page,s,t,fmt);
             list.dataset.page = page;
+            if (page==='settings') $('[data-action="archive"]').hidden = !store.archive;
             pageDirty = false;
             if (page==='settings') {
                 const vars = getComputedStyle($('.game'));
@@ -158,7 +157,7 @@ export function createGame({profile, locale, standalone = false}) {
         if (held !== s.tool) {
             held = s.tool;
             const id = game.TOOLS[held].id;
-            $('#held').innerHTML = art(id);
+            $('#held').innerHTML = art(game.TOOLS[held].art);
             $('.meter-title b').textContent = t(id);
         }
         if (playing !== s.potato) {
@@ -167,6 +166,10 @@ export function createGame({profile, locale, standalone = false}) {
             $('.sprite').innerHTML = renderPotato(playing,s.settings);
         } else if (playing.used !== lastUsed) updatePotato($('.sprite .tuber'),playing);
         lastUsed = playing.used;
+        const bonus = game.comboBonus(s);
+        $('.tip span').textContent = bonus
+            ? t('combo')+' +'+bonus+'% · '+t('powerShort')+' '+fmt(BigInt(Math.round(game.power(s)*1000))*1000n)
+            : t('hintClick');
         const pct = Math.min(99,Math.round(game.progress(playing)*100));
         $('.meter-title strong').textContent = pct+'%';
         $('.track').setAttribute('aria-valuenow',pct);
@@ -178,7 +181,7 @@ export function createGame({profile, locale, standalone = false}) {
         $('#rate').textContent = speed;
         $('.resources').classList.toggle('long', total.length+speed.length > 8 || starch.length > 5);
         $('.buffs').textContent = Object.entries(s.boosts).filter(([,end])=>end>s.at)
-            .map(([k,end])=>t(k+'Buff')+' ×'+game.SPECIAL.multiplier+' · '+Math.ceil((end-s.at)/1000)+t('perSecond')).join(' / ');
+            .map(([k,end])=>t(k+'Buff')+' +'+game.goldBonus(s)+'% · '+Math.ceil((end-s.at)/1000)+t('perSecond')).join(' / ');
         drawPage();
     }
     let lastUsed;
@@ -197,7 +200,8 @@ export function createGame({profile, locale, standalone = false}) {
         paused = true;
         clearInterval(ticker);
         cancelAnimationFrame(drawFrame);
-        ticker = drawFrame = pointer = undefined;
+        ticker = drawFrame = undefined;
+        pointers.clear();
         store.close();
     }
 
@@ -213,6 +217,7 @@ export function createGame({profile, locale, standalone = false}) {
         $('main').scrollTop = scroll;
         $('.list').scrollTop = listScroll;
         if (store.writable) {
+            if (store.migrated) fx.toast(t('migrated'));
             if (store.recovered) fx.toast(t('recovered'));
             if (gained) fx.toast(t('offlineGain')+' +'+fmt(gained),'coin');
             ticker = setInterval(tick, 300);
@@ -270,17 +275,17 @@ export function createGame({profile, locale, standalone = false}) {
         pending?.focus?.focus?.();
         if (confirmed) pending?.callback();
     }
-    function saveFile() {
-        const blob = new Blob([store.exportJSON()],{type:'application/json'});
+    function saveFile(archive = false) {
+        const blob = new Blob([archive ? store.archive : store.exportJSON()],{type:'application/json'});
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'PotatoST-'+new Date().toISOString().slice(0,10)+'.json';
+        a.download = (archive?'PotatoST-pre-v3-':'PotatoST-')+new Date().toISOString().slice(0,10)+'.json';
         a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),1000);
     }
-    function replaceSave(json) {
+    function replaceSave(json, fresh = false) {
         try {
-            const gained = json ? store.importJSON(json) : store.reset();
+            const gained = json ? store.importJSON(json) : fresh ? store.freshStart() : store.reset();
             page = lastShop = 'tools';
             quantity = 1;
             reload();
@@ -360,6 +365,8 @@ export function createGame({profile, locale, standalone = false}) {
         if (action==='close' || action==='minimize') return close(action==='minimize');
         if (action==='retry') { stopLoop(); return resume(); }
         if (paused || !visible) return;
+        if (action==='archive' && store.archive) return saveFile(true);
+        if (action==='fresh' && store.writable) return ask(t('freshWarning'),()=>replaceSave(null,true));
         if (action==='exportSave') return saveFile();
         if (action==='importSave') return $('#import').click();
         if (action==='resetSave') return ask(t('resetWarning'),()=>replaceSave());
@@ -383,7 +390,7 @@ export function createGame({profile, locale, standalone = false}) {
         switch (action) {
             case 'peel':
                 // Pointer actions occur on down. Native buttons also supply keyboard / AT clicks.
-                if (event.detail === 0) {
+                if (event.detail === 0 && !event.pointerType && !event.sourceCapabilities?.firesTouchEvents) {
                     if (prefs().sound) fx.audio.unlock();
                     report(game.click(s),150,150);
                 }
@@ -404,14 +411,9 @@ export function createGame({profile, locale, standalone = false}) {
                 if (page==='settings') $('[data-pref="sound"]').checked = prefs().sound;
                 $('[data-action="sound"]').focus({preventScroll:true});
                 break;
-            case 'mode':
-                prefs().mode = prefs().mode==='click'?'swipe':'click';
-                applySettings();
-                if (page==='settings') $('[data-pref="mode"]').value = prefs().mode;
-                break;
             case 'cycle': {
                 const reward = game.prestigeReward(s);
-                const message = t('reward')+' · +'+fmt(reward*game.UNIT)+'\n\n'+t('cycleWarning');
+                const message = t('reward')+' · +'+starchAmount(reward,fmt)+'\n\n'+t('cycleWarning');
                 ask(message,()=>{
                     game.advance(s);
                     game.prestige(s);
@@ -440,52 +442,33 @@ export function createGame({profile, locale, standalone = false}) {
         scheduleDraw();
     }
 
-    // The logical plane is fixed during a gesture. Cosmetic bounce never
-    // changes the brush coordinate transform while pointer capture is held.
-    function point(event,box) {
-        return [(event.clientX-box.left)*300/box.width,(event.clientY-box.top)*300/box.height];
-    }
-
+    // Count each physical contact once. The later browser click is ignored
+    // for pointer input, while keyboard and assistive clicks remain available.
     function down(event) {
         const button = event.target.closest('.potato');
-        if (!button || pointer || !event.isPrimary || event.button!==0 || !store.writable || paused || question) return;
+        if (!button || pointers.has(event.pointerId) || event.button!==0 || !store.writable || paused || question) return;
         const s = store.state;
-        const box = $('.sprite .tuber').getBoundingClientRect();
-        const [x,y] = point(event,box);
-        const swiping = prefs().mode==='swipe';
-        if (!swiping && !hitTest(s.potato,x,y)) return;
+        const box = button.getBoundingClientRect();
+        const x = (event.clientX-box.left)*300/box.width;
+        const y = (event.clientY-box.top)*300/box.height;
+        if (!hitTest(s.potato,x,y)) return;
         if (prefs().sound) fx.audio.unlock();
-        game.advance(s);
-        pointer = { id:event.pointerId, button, box, x,y, stroke:swiping?game.beginStroke(s):null };
-        button.setPointerCapture(event.pointerId);
+        if (button.hasPointerCapture(event.pointerId) || event.isTrusted) {
+            button.setPointerCapture(event.pointerId);
+            pointers.add(event.pointerId);
+        }
         button.classList.add('pressed');
-        if (!swiping) report(game.click(s),x,y);
+        game.advance(s);
+        report(game.click(s),x,y);
     }
 
-    function move(event) {
-        const p = pointer;
-        if (!p?.stroke || p.id!==event.pointerId || paused || !store.writable) return;
-        const s = store.state;
-        game.advance(s);
-        const coalesced = event.getCoalescedEvents?.();
-        for (const sample of coalesced?.length ? coalesced : [event]) {
-            const [x,y] = point(sample,p.box);
-            if (x===p.x && y===p.y) continue;
-            report(game.swipe(s,p.stroke,p.x,p.y,x,y), x,y);
-            p.x=x;
-            p.y=y;
-        }
-    }
     function up(event) {
-        if (pointer?.id!==event.pointerId) return;
-        if (event.type==='pointerup') move(event);
-        pointer.button.classList.remove('pressed');
-        pointer = undefined;
+        pointers.delete(event.pointerId);
+        if (!pointers.size) $('.potato')?.classList.remove('pressed');
     }
 
     listen(shadow,'click',press);
     listen(shadow,'pointerdown',down);
-    listen(shadow,'pointermove',move);
     for (const type of ['pointerup','pointercancel','lostpointercapture']) listen(shadow,type,up);
     listen(shadow,'input',event=>preference(event.target));
     listen(shadow,'change',event=>{

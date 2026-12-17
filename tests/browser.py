@@ -85,38 +85,38 @@ def start(browser, origin, errors, mobile=False):
     return page
 
 
-def swipe_touch(page, cdp, x, start_y, end_y):
-    def move(kind, y):
-        cdp.send('Input.dispatchTouchEvent', {
-            'type': kind, 'touchPoints': [] if y is None else [{'x': x, 'y': y, 'id': 42}],
-        })
-    move('touchStart', start_y)
-    move('touchMove', end_y)
-    move('touchEnd', None)
-    page.evaluate('() => new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))')
-
-
 def mobile(page):
     cdp = page.context.new_cdp_session(page)
     potato = page.locator('.potato')
     percent = page.locator('.track')
     potato.tap()
     expect(percent).to_have_attribute('aria-valuenow', '13')
-    action(page,'mode').tap()
-    expect(potato).to_have_class('potato swiping')
     box = potato.bounding_box()
-    x = box['x'] + box['width']/2
-    y0, y1 = (box['y'] + box['height']*r for r in (.05,.97))
-    swipe_touch(page,cdp,x,y0,y1)
-    first = int(percent.get_attribute('aria-valuenow'))
-    assert 20 <= first <= 36, first
-    swipe_touch(page,cdp,x,y1,y0)
-    assert first == int(percent.get_attribute('aria-valuenow'))
+    x, y = box['x']+box['width']/2, box['y']+box['height']/2
+
+    def touch(kind, x, y):
+        cdp.send('Input.dispatchTouchEvent', {
+            'type': kind, 'touchPoints': [] if kind=='touchEnd' else [{'x':x,'y':y,'id':42}]})
+
+    touch('touchStart',x,y)
+    for j in range(10):
+        touch('touchMove',x+(j-5)*10,y+5*j)
+    touch('touchEnd',x,y)
+    expect(percent).to_have_attribute('aria-valuenow','25')
+    for _ in range(48):
+        touch('touchStart',x,y)
+        touch('touchEnd',x,y)
+    expect(page.locator('.tip')).to_contain_text('+20%')
+    action(page,'minimize').tap()
+    assert get_save(page)['clicks']==50
+    assert 'mode' not in get_save(page)['settings']
+    page.locator('.restore').tap()
+    ready(page)
     assert page.evaluate("part('main').scrollTop") == 0
-    assert page.evaluate("getComputedStyle(part('.potato')).touchAction") == 'none'
     assert page.evaluate("getComputedStyle(part('.kitchen')).touchAction") == 'auto'
-    # Vertical scrolling beside the potato must remain available.
-    swipe_touch(page,cdp,10,y1,y0)
+    touch('touchStart',10,y+90)
+    touch('touchMove',10,y-140)
+    touch('touchEnd',10,y-140)
     page.wait_for_function("part('main').scrollTop>0")
     go(page, 'auto')
     expect(page.locator('[data-qty="10"]')).to_be_visible()
@@ -125,12 +125,46 @@ def mobile(page):
     page.set_viewport_size({'width':844,'height':390})
     assert page.locator('.kitchen').bounding_box()['y'] < 70
     assert page.locator('aside').bounding_box()['y'] < 80
-    potato_box = potato.bounding_box()
-    swipe_touch(page,cdp,potato_box['x']+.33*potato_box['width'],
-                potato_box['y']+.15*potato_box['height'], potato_box['y']+.95*potato_box['height'])
-    assert int(percent.get_attribute('aria-valuenow')) > first
+    potato.tap()
+    action(page,'minimize').tap()
+    assert get_save(page)['clicks']==51
+    page.locator('.restore').tap()
+    ready(page)
+    page.set_viewport_size({'width':390,'height':844})
+    action(page,'settings').tap()
+    assert pref(page,'mode').count()==0
+    assert action(page,'mode').count()==0
+    previous = get_save(page)
+    previous.update(version=2, tool=2, upgrades=['focus'], achievements=['first','oneStroke'],
+                    potato={'seed':731,'variant':'normal','used':0,'spans':None},
+                    permanent=dict(capital=0, muscle=0, efficiency=0, freezer=0, mutation=0))
+    previous['settings'].update(mode='swipe', theme='pastel', volume=28)
+    for k in ('clicks','specials','chain','lastClick','earned','spent','recordCycle'):
+        del previous[k]
+    old = json.dumps(previous).encode()
+    page.locator('#import').set_input_files({'name':'legacy.json','mimeType':'application/json','buffer':old})
+    action(page,'confirm').tap()
+    assert get_save(page)['version']==3 and get_save(page)['tool']==3
+    action(page,'settings').tap()
+    expect(pref(page,'theme')).to_have_value('pastel')
+    with page.expect_download() as e:
+        action(page,'archive').tap()
+    assert e.value.path().read_bytes()==old
+    action(page,'fresh').tap()
+    action(page,'cancel').tap()
+    assert get_save(page)['lifetime']==previous['lifetime']
+    action(page,'fresh').tap()
+    action(page,'confirm').tap()
+    game = get_save(page)
+    assert game['lifetime']=='0' and game['tool']==0 and game['achievements']==[]
+    assert game['settings']['theme']=='pastel' and game['settings']['volume']==28
+    page.reload()
+    ready(page)
+    action(page,'settings').tap()
+    expect(action(page,'archive')).to_be_visible()
+    print('PASS mobile v2 import, original archive download, fresh start confirmation and reload', flush=True)
     page.context.close()
-    print('PASS touch tap, fast swipe, repeat, adjacent scroll, rotation', flush=True)
+    print('PASS 50 touch contacts exactly once, move without extra credit, adjacent scroll, rotation', flush=True)
 
 
 def controls(page):
@@ -147,19 +181,6 @@ def controls(page):
     ready(page)
     assert page.locator('.sprite .skin-mask').get_attribute('d') == mask
     assert get_save(page)['potato']['used'] > 0
-    action(page,'mode').click()
-    box = potato.bounding_box()
-    def stroke(steps):
-        page.mouse.move(box['x']+box['width']/2, box['y']+box['height']*.05)
-        page.mouse.down()
-        page.mouse.move(box['x']+box['width']/2, box['y']+box['height'], steps=steps)
-        page.mouse.up()
-    stroke(1)
-    page.wait_for_function("Number(part('.track').ariaValueNow)>38")
-    partial = percent.get_attribute('aria-valuenow')
-    stroke(8)
-    assert percent.get_attribute('aria-valuenow') == partial
-    action(page,'mode').click()
     for _ in range(5):
         potato.click()
     expect(balance).to_have_text('1')
@@ -176,25 +197,26 @@ def controls(page):
         assert page.evaluate('activeTimers.size') == 0
         page.locator('.restore').click()
         ready(page)
+    assert get_save(page)['clicks']==40
     start = int(percent.get_attribute('aria-valuenow'))
     potato.click()
     page.wait_for_function('old => Number(part(".track").ariaValueNow)!==old', arg=start)
-    assert 12 <= int(percent.get_attribute('aria-valuenow')) - start <= 13
+    assert 12 <= int(percent.get_attribute('aria-valuenow')) - start <= 16
     print('PASS mouse, keyboard, save, particles, 6 minimize cycles, timers and compact mode', flush=True)
 
 
 def shop_and_saves(page):
-    seed(page, 25)
+    seed(page, 118)
     page.locator('[data-buy="sharp"]').click()
     go(page, 'auto')
     page.locator('[data-buy="granny"]').click()
     expect(page.locator('#balance')).to_have_text('0')
     action(page,'minimize').click()
-    page.evaluate('testNow+=3600000')
+    page.evaluate('testNow+=21600000')
     page.locator('.restore').click()
     ready(page)
-    expect(page.locator('#balance')).to_have_text('720')
-    expect(page.locator('.toasts')).to_contain_text('+720')
+    expect(page.locator('#balance')).to_have_text('4,96 тыс.')
+    expect(page.locator('.toasts')).to_contain_text('+4,96 тыс.')
     page.locator('[data-qty="10"]').click()
     page.locator('[data-buy="granny"]').click()
     expect(page.locator('[data-item="granny"] h3')).to_contain_text('11')
@@ -202,7 +224,7 @@ def shop_and_saves(page):
     page.locator('[data-buy="granny"]').click()
     expect(page.locator('[data-buy="granny"]')).to_be_disabled()
     go(page,'statistics')
-    expect(page.locator('.stat').first).to_contain_text('745')
+    expect(page.locator('.stat').first).to_contain_text('5,08 тыс.')
     action(page,'settings').click()
     pref(page,'language').select_option('en')
     expect(page.locator('.pane-head')).to_contain_text('Settings')
@@ -242,24 +264,28 @@ def shop_and_saves(page):
 
 
 def advanced(page):
-    seed(page, 4_000_000_000, tool=6, producers=dict(get_save(page)['producers'],granny=0))
+    seed(page, 1_500_000, tool=6, producers=dict(get_save(page)['producers'],granny=0))
     page.locator('.potato').click()
     go(page,'prestige')
-    expect(page.locator('#reward')).to_have_text('+2')
+    expect(page.locator('#reward')).to_have_text('+6')
     action(page,'cycle').click()
-    expect(page.locator('#question')).to_contain_text('+2')
+    expect(page.locator('#question')).to_contain_text('+6')
     action(page,'confirm').click()
     expect(page.locator('#balance')).to_have_text('0')
-    expect(page.locator('#starch')).to_have_text('2')
+    expect(page.locator('#starch')).to_have_text('6')
+    assert page.locator('details').count()==4
+    page.locator('[data-group="hands"] summary').click()
+    expect(page.locator('[data-item="muscle"] small')).to_have_text('0 → 8')
     page.locator('[data-buy="muscle"]').click()
-    expect(page.locator('.stat b')).to_have_text('1')
+    expect(page.locator('[data-item="muscle"] small')).to_have_text('8 → 16')
+    expect(page.locator('.stat b')).to_have_text('5')
     go(page,'achievements')
     assert page.locator('.earned').count()>=3
-    assert page.locator('.achievement').count()>=10
+    assert page.locator('.achievement').count()==50
     page.locator('.stage').click()
     assert page.locator('.stage-row').count()==10
     page.locator('.potato').click()
-    expect(page.locator('.track')).to_have_attribute('aria-valuenow','25')
+    expect(page.locator('.track')).to_have_attribute('aria-valuenow','14')
     print('PASS prestige preview and reset, permanent upgrade, achievements and stages',flush=True)
 
 
@@ -323,6 +349,8 @@ def sizes(page):
         page.set_viewport_size({'width':w,'height':h})
         for tab in ['auto','tools','upgrades','prestige','achievements','statistics','settings']:
             page.evaluate("""tab => part(tab==='settings' ? '[data-action=settings]' : 'aside [data-go='+tab+']').click()""",tab)
+            if tab=='prestige':
+                page.evaluate("part('.game').querySelectorAll('details').forEach(el=>el.open=true)")
             violations = page.evaluate("""() => {
                 const controls = ['header','.tabs','nav','.list','aside','main','.tool','.resources','.quantities','.prefs'];
                 const bad = controls.filter(k=>part(k) && part(k).scrollWidth>part(k).clientWidth+2);

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore, storageKeys } from '../src/storage.mjs';
-import { buy, click, createState, decode, encode, UNIT } from '../src/engine.mjs';
+import { buy, click, createState, decode, encode, UNIT, PRODUCERS } from '../src/engine.mjs';
 
 // Each fixture is one browser origin. Separate stores share its data and locks.
 function fixture() {
@@ -40,8 +40,9 @@ function fixture() {
     };
 }
 
+const FIVE = 5n * PRODUCERS[0].rate;
 function automate(state) {
-    state.balance = state.cycle = state.lifetime = state.manual = 15n * UNIT;
+    state.balance = state.cycle = state.lifetime = state.manual = PRODUCERS[0].cost;
     assert.ok(buy(state, 'granny'));
 }
 
@@ -51,21 +52,21 @@ test('one offline grant across repeated opens, reloads and clock rollback', asyn
     automate(tab.state);
     tab.close();
     env.advance(10_000);
-    assert.equal(await tab.open(), 2n * UNIT);
+    assert.equal(await tab.open(), 2n * FIVE);
     assert.equal(await tab.open(), 0n);
     // The timestamp was committed at open before the next autosave.
     assert.equal(decode(env.data.get(env.main)).at, env.now());
     tab.dispose();
     const reload = env.tab();
     assert.equal(await reload.open(), 0n);
-    assert.equal(reload.state.balance, 2n * UNIT);
+    assert.equal(reload.state.balance, 2n * FIVE);
     reload.close();
     env.advance(-5_000);
     assert.equal(await reload.open(), 0n);
     reload.close();
     env.advance(10_000);
-    assert.equal(await reload.open(), UNIT);
-    assert.equal(reload.state.balance, 3n * UNIT);
+    assert.equal(await reload.open(), FIVE);
+    assert.equal(reload.state.balance, 3n * FIVE);
     reload.dispose();
 });
 
@@ -106,8 +107,8 @@ test('one writer per profile; inactive tab cannot save, reset or import', async 
     env.advance(5_000);
     a.close();
     env.advance(5_000);
-    assert.equal(await b.open(), UNIT);
-    assert.equal(b.state.balance, 2n * UNIT);
+    assert.equal(await b.open(), FIVE);
+    assert.equal(b.state.balance, 2n * FIVE);
     assert.equal(other.state.balance, 0n);
     b.dispose();
     other.dispose();
@@ -121,7 +122,7 @@ test('HTTP lease takeover rejects stale saves and releases the correct token', a
     automate(a.state);
     a.save();
     env.advance(21_000);
-    assert.equal(await b.open(), 42n * UNIT / 10n);
+    assert.equal(await b.open(), 21n * PRODUCERS[0].rate);
     const successor = env.data.get(env.main);
     assert.equal(a.save(), false);
     assert.equal(a.status, 'busy');
@@ -168,11 +169,11 @@ test('damaged primary falls back to the last verified snapshot', async () => {
     tab.close();
     assert.equal(env.data.get(env.backup), good);
     env.data.set(env.main, '{');
-    assert.equal(await tab.open(), UNIT);
+    assert.equal(await tab.open(), FIVE);
     assert.equal(tab.recovered, true);
-    assert.equal(tab.state.balance, UNIT);
+    assert.equal(tab.state.balance, FIVE);
     assert.equal(env.data.get(env.backup), good);
-    assert.equal(decode(env.data.get(env.main)).balance, UNIT);
+    assert.equal(decode(env.data.get(env.main)).balance, FIVE);
     tab.dispose();
 });
 
@@ -215,13 +216,15 @@ test('v1 stored progress is migrated while preserving the previous version', asy
     automate(old);
     const payload = JSON.parse(encode(old));
     payload.version = 1;
+    payload.upgrades = [];
+    payload.permanent = {capital:0, muscle:0, efficiency:0, freezer:0, mutation:0};
     for (const field of ['boosts', 'golds', 'crits', 'remainder']) delete payload[field];
     const prior = JSON.stringify(payload);
     env.data.set(env.main, prior);
     await tab.open();
     assert.equal(tab.status, 'ready');
     assert.equal(tab.state.producers.granny, 1);
-    assert.equal(JSON.parse(env.data.get(env.main)).version, 2);
+    assert.equal(JSON.parse(env.data.get(env.main)).version, 3);
     assert.equal(env.data.get(env.backup), prior);
     tab.dispose();
 });
@@ -258,10 +261,10 @@ test('quota exhaustion keeps live progress and retries primary and backup separa
     assert.equal(env.data.get(env.main), original);
     tab.close();
     env.advance(5000);
-    assert.equal(await tab.open(), UNIT);
+    assert.equal(await tab.open(), FIVE);
     env.storage.block = env.backup;
     assert.equal(tab.save(), false);
-    assert.equal(decode(env.data.get(env.main)).balance, UNIT);
+    assert.equal(decode(env.data.get(env.main)).balance, FIVE);
     env.storage.block = null;
     assert.equal(tab.save(), true);
     assert.equal(tab.status, 'ready');
@@ -277,9 +280,95 @@ test('storage access denied: play, reopen and export work in memory', async () =
     automate(tab.state);
     tab.close();
     env.advance(5000);
-    assert.equal(await tab.open(), UNIT);
-    assert.equal(decode(tab.exportJSON()).balance, UNIT);
+    assert.equal(await tab.open(), FIVE);
+    assert.equal(decode(tab.exportJSON()).balance, FIVE);
     assert.equal(tab.writable, true);
     assert.equal(env.jobs.size, 0);
+    tab.dispose();
+});
+
+function oldSave(time) {
+    return JSON.stringify({
+        version:2, at:time, balance:'70000000000000000', manual:'311950000000000',
+        auto:'72638050000000000', lifetime:'72950000000000000', cycle:'72950000000000000',
+        starch:'19', resets:2, crits:123, golds:17, remainder:101, tool:6,
+        achievements:['first','roleplay','lucky','oneStroke'], upgrades:['focus','logistics','plantBoost'],
+        producers:{...createState(time).producers, plant:12, singularity:3},
+        permanent:{capital:2,muscle:3,efficiency:1,freezer:0,mutation:0},
+        boosts:{production:time+39_000,manual:0}, potato:{seed:731,variant:'gold',spans:null,used:0},
+        settings:{mode:'swipe',theme:'cosmic',language:'en',volume:37,accent:'#112233'},
+    });
+}
+
+test('schema 2 preserves old purchases by ID, statistics, awards, boosts and a durable pre-migration archive', async()=>{
+    const env=fixture(), tab=env.tab();
+    const old=oldSave(env.now());
+    env.data.set(env.main,old);
+    await tab.open();
+    assert.equal(tab.archive,old);
+    assert.ok(tab.migrated);
+    assert.equal(env.data.get(env.legacy),old);
+    const s=tab.state;
+    assert.equal(s.version,3);
+    assert.equal(s.tool,16);
+    assert.equal(s.settings.theme,'cosmic');
+    assert.equal(s.settings.accent,'#112233');
+    assert.equal(s.settings.volume,37);
+    assert.ok(!Object.hasOwn(s.settings,'mode'));
+    assert.equal(s.manual,311950000000000n);
+    assert.equal(s.auto,72638050000000000n);
+    assert.equal(s.golds,17);
+    assert.equal(s.crits,123);
+    assert.equal(s.earned,29n);
+    assert.equal(s.spent,10n);
+    assert.equal(s.boosts.production,env.now()+39000);
+    assert.equal(s.permanent.muscle,3);
+    assert.equal(s.upgrades.plantBoost,1);
+    assert.equal(s.producers.singularity,3);
+    for (const id of ['oneStroke','roleplay','lifetimeMedal0','manualMedal0','critsMedal0']) {
+        assert.ok(s.achievements.includes(id),id);
+    }
+    for(let i=0;i<4;i++){env.advance(5000);tab.save();}
+    tab.close();
+    await tab.open();
+    assert.equal(tab.migrated,false);
+    assert.equal(tab.archive,old);
+    tab.freshStart();
+    assert.equal(tab.state.lifetime,0n);
+    assert.equal(tab.state.starch,0n);
+    assert.equal(tab.state.settings.accent,'#112233');
+    assert.equal(tab.archive,old);
+    tab.reset();
+    assert.equal(tab.archive,null);
+    assert.ok(!env.data.has(env.legacy));
+    tab.dispose();
+});
+
+test('if archival fails the old primary is never replaced before the backup exists',async()=>{
+    const env=fixture(), tab=env.tab();
+    const old=oldSave(env.now());
+    env.data.set(env.main,old);
+    env.storage.block=env.legacy;
+    await tab.open();
+    assert.equal(tab.status,'quota');
+    assert.equal(tab.archive,old);
+    assert.equal(env.data.get(env.main),old);
+    tab.close();
+    assert.equal(env.data.get(env.main),old);
+    env.storage.block=null;
+    await tab.open();
+    assert.equal(env.data.get(env.legacy),old);
+    assert.equal(decode(env.data.get(env.main)).version,3);
+    tab.dispose();
+});
+
+test('importing a previous version also keeps the raw bytes and invalid imports cannot replace them',async()=>{
+    const env=fixture(), tab=env.tab();
+    const old=oldSave(env.now());
+    await tab.open();
+    tab.importJSON(old);
+    assert.equal(tab.archive,old);
+    assert.throws(()=>tab.importJSON(old.replace('"tool":6','"tool":8')));
+    assert.equal(env.data.get(env.legacy),old);
     tab.dispose();
 });

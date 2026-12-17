@@ -466,10 +466,10 @@ function medal(item) {
         + at(19, 12, 0.61, drawings[item]());
 }
 
-export function art(id) {
+export function art(id, badge) {
     const key = id.replace(/Boost$/, '');
     const paint = Object.hasOwn(drawings, key) ? drawings[key] : drawings.coin;
-    const body = Object.hasOwn(medals, id) ? medal(medals[id])
+    const body = badge ? medal(badge) : Object.hasOwn(medals, id) ? medal(medals[id])
         : key === id ? paint() : at(0, 0, 0.94, paint()) + bolt(76, 69, 1);
     return `<svg aria-hidden="true" focusable="false" viewBox="0 0 96 96" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 }

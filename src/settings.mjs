@@ -3,13 +3,13 @@ export const COLORS = ['panel','accent','ink','skin','flesh'];
 export const RANGES = { potatoScale: [70, 120], uiScale: [85, 125], intensity: [0, 100], volume: [0, 100] };
 export const FLAGS = ['animations', 'particles', 'reduced', 'sound', 'vibrate'];
 export const defaultSettings = Object.freeze({
-    language: 'auto', mode: 'click', theme: 'classic',
+    language: 'auto', theme: 'classic',
     panel: '', accent: '', ink: '', skin: '', flesh: '', background: '',
     potatoScale: 100, uiScale: 100, intensity: 80, volume: 45,
     animations: true, particles: true, reduced: false, sound: true, vibrate: false,
 });
 
-const choices = { language: ['auto','en','ru'], mode: ['click','swipe'], theme: THEMES };
+const choices = { language: ['auto','en','ru'], theme: THEMES };
 export function validateSettings(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('settings');
     const clean = { ...defaultSettings };

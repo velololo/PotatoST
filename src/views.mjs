@@ -4,10 +4,11 @@ import { icon } from './icons.mjs';
 import { THEMES, COLORS, RANGES, FLAGS } from './settings.mjs';
 
 export const shops = { tools:game.TOOLS, auto:game.PRODUCERS, upgrades:game.UPGRADES, prestige:game.PERMANENT };
+export const starchAmount = (n, fmt) => n < 1_000_000_000n ? String(n) : fmt(n * game.UNIT);
 export const quantities = [1,10,100,'max'];
 const tabs = ['tools','auto','upgrades'];
 export const nav = ['achievements','prestige','statistics'];
-export const svgArt = name => `<span class="art">${art(name)}</span>`;
+export const svgArt = (name, badge) => `<span class="art">${art(name,badge)}</span>`;
 
 export function control(action, symbol, label, cls='') {
     return `<button data-action="${action}" class="round ${cls}" title="${label}" aria-label="${label}">${icon(symbol)}</button>`;
@@ -55,7 +56,7 @@ export function layout(t, standalone) {
                             <span role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${t('peelTab')}" class="track"><span></span></span>
                         </span>
                     </button>
-                    <button class="tip" data-action="mode" title="${t('mode')}"></button>
+                    <div class="tip" title="${t('comboHint')}">${icon('tap')}<span></span></div>
                 </div>
             </section>
             <aside>
@@ -94,8 +95,7 @@ function settingsView(t, settings) {
     const flag = key => `<label>${t(key)}<input type="checkbox" data-pref="${key}" ${settings[key]?'checked':''} ${key==='vibrate' && !navigator.vibrate ? 'disabled':''}></label>`;
     return `<div class="prefs">
         ${select('language',['auto','ru','en'],{auto:t('autoLocale'),ru:t('russian'),en:t('english')})}
-        ${select('mode',['click','swipe'])}
-        <p>${t('keyboardHint')}</p>
+        <p>${t('keyboardHint')}</p><p>${t('comboHint')}</p>
         <h3>${t('feedback')}</h3>
         ${FLAGS.map(flag).join('')}
         ${navigator.vibrate ? '' : `<p>${t('vibrationHint')}</p>`}
@@ -109,6 +109,9 @@ function settingsView(t, settings) {
         ${settings.background ? `<button data-action="clearImage">${t('clearImage')}</button>` : ''}
         <p>${t('imageHint')}</p>
         <h3>${t('data')}</h3>${saveButtons(t)}
+        <button data-action="archive" hidden>${t('archive')}</button>
+        <button data-action="fresh">${t('fresh')}</button>
+        <p>${t('freshHint')}</p>
     </div>`;
 }
 
@@ -119,8 +122,8 @@ export function saveButtons(t) {
 }
 
 function rows(items) {
-    return items.map(({id})=>`<article data-item="${id}">
-        ${svgArt(id)}
+    return items.map(({id,art})=>`<article data-item="${id}">
+        ${svgArt(art || id)}
         <div class="copy"><h3></h3><span></span><small></small></div>
         <button class="price" data-buy="${id}"><b></b></button>
     </article>`).join('');
@@ -134,10 +137,12 @@ function statistics(s,t,fmt) {
     const pct = number => Math.round(number*100)+'%';
     return {
         cycleStat: fmt(s.cycle), lifetimeStat: fmt(s.lifetime), manualStat: fmt(s.manual),
-        autoStat: fmt(s.auto), rateStat: fmt(game.rate(s)), powerStat: game.power(s)+' / '+game.WORK,
+        autoStat: fmt(s.auto), rateStat: fmt(game.rate(s)), powerStat: fmt(BigInt(Math.round(game.power(s)*1000))*1000n)+' / '+game.WORK,
+        clicksStat: s.clicks, combo: '+'+game.comboBonus(s)+'%', critPower: '×'+game.criticalMultiplier(s).toFixed(2),
         critStat: pct(game.criticalChance(s)), critCount: s.crits, specialStat: pct(game.specialChance(s)),
-        goldStat: s.golds, offlineStat: game.offlineHours(s)+' '+t('hours'), resetsStat: s.resets,
-        starchLabel: fmt(s.starch * game.UNIT),
+        specialCount: s.specials, goldStat: s.golds, offlineRate: fmt(game.rate(s,true)), offlineStat: game.offlineHours(s)+' '+t('hours'), resetsStat: s.resets,
+        starchLabel: starchAmount(s.starch,fmt), earnedStat: starchAmount(s.earned,fmt),
+        spentStat: starchAmount(s.spent,fmt), recordStat: fmt(s.recordCycle),
     };
 }
 
@@ -145,8 +150,10 @@ export function renderPage(page, s, t, fmt) {
     switch (page) {
         case 'auto':
         case 'tools':
-        case 'upgrades':
             return rows(shops[page]);
+        case 'upgrades':
+            return ['hands','industry'].map((group,i) => '<h3 class="subhead">'+t(group+'Group')+'</h3>'+
+                rows(game.UPGRADES.filter(u=>!!u.auto===!!i))).join('');
         case 'settings':
             return settingsView(t,s.settings);
         case 'stages':
@@ -156,20 +163,25 @@ export function renderPage(page, s, t, fmt) {
                 </article>`).join('');
         case 'achievements':
             return summary(t('complete'),s.achievements.length+' / '+game.ACHIEVEMENTS.length) +
-                game.ACHIEVEMENTS.map(({id}) => `<article class="achievement ${s.achievements.includes(id)?'earned':''}">
-                    ${svgArt(id)}<div class="copy"><h3>${t(id)}</h3><span>${t(id+'Desc')}</span></div>
+                game.ACHIEVEMENTS.map(({id,medal}) => `<article class="achievement ${s.achievements.includes(id)?'earned':''}">
+                    ${svgArt(id,medal)}<div class="copy"><h3>${t(id)}</h3><span>${t(id+'Desc')}</span></div>
                     ${icon(s.achievements.includes(id)?'check':'lock')}
                 </article>`).join('');
         case 'statistics':
             return Object.entries(statistics(s,t,fmt)).map(([label,value]) => summary(t(label),value)).join('');
         case 'prestige':
             return `<div class="rebirth">
-                ${summary(t('starchLabel'),fmt(s.starch*game.UNIT))}
+                ${summary(t('starchLabel'),starchAmount(s.starch,fmt))}
                 <p>${t('prestigeInfo')}</p>
                 <span>${t('toUnlock')} · ${fmt(game.PRESTIGE_THRESHOLD)}</span>
+                <p>${t('cycleLabel')} <strong id="cycleTotal"></strong></p>
                 <p>${t('reward')} <strong id="reward"></strong></p>
                 <button class="primary" data-action="cycle">${t('cycleAction')}</button>
-            </div><h3 class="subhead">${t('permanentHeading')}</h3>${rows(game.PERMANENT)}`;
+            </div><h3 class="subhead">${t('permanentHeading')}</h3>
+                ${['industry','hands','start','yield'].map(group => `<details data-group="${group}">
+                    <summary>${t(group+'Group')} <small></small></summary>
+                    ${rows(game.PERMANENT.filter(item=>item.group===group))}
+                </details>`).join('')}`;
     }
 }
 
@@ -184,9 +196,17 @@ export function refreshRows(list, page, s, t, fmt, quantity) {
     if (page === 'stages') list.querySelector('.stat b').textContent = fmt(s.cycle);
     if (!Object.hasOwn(shops,page)) return;
     if (permanent) {
-        list.querySelector('.stat b').textContent = fmt(s.starch * game.UNIT);
+        list.querySelector('.stat b').textContent = starchAmount(s.starch,fmt);
+        list.querySelector('#cycleTotal').textContent = fmt(s.cycle);
+        for (const details of list.querySelectorAll('details')) {
+            const branch = game.PERMANENT.filter(item=>item.group===details.dataset.group);
+            const current = branch.reduce((a,item)=>a+s.permanent[item.id],0);
+            const max = branch.reduce((a,item)=>a+item.max,0);
+            const label = current+' / '+max;
+            if (details.querySelector('small').textContent!==label) details.querySelector('small').textContent=label;
+        }
         const reward = game.prestigeReward(s);
-        list.querySelector('#reward').textContent = '+'+fmt(reward * game.UNIT);
+        list.querySelector('#reward').textContent = '+'+starchAmount(reward,fmt);
         list.querySelector('[data-action="cycle"]').disabled = !reward;
     }
     const items = shops[page];
@@ -196,12 +216,13 @@ export function refreshRows(list, page, s, t, fmt, quantity) {
         const q = game.quote(s,id,auto ? quantity : 1);
         const price = fmt(permanent ? q.cost*game.UNIT : q.cost);
         const label = q.owned ? (page==='tools' && s.tool===index ? t('equipped'):t('bought')) : price;
-        const key = [label,q.canBuy,q.owned,q.unlocked,q.count,auto && game.producerRate(s,id),auto && s.producers[id]].join('/');
+        const level = permanent ? s.permanent[id] : s.upgrades[id];
+        const key = [label,level,q.canBuy,q.owned,q.unlocked,q.count,auto && game.producerRate(s,id),auto && s.producers[id]].join('/');
         if (node.dataset.key === key) return;
         node.dataset.key = key;
         const button = node.querySelector('button');
         const title = t(id);
-        const count = auto ? ' · '+s.producers[id] : permanent ? ' · '+s.permanent[id]+'/'+item.max : '';
+        const count = auto ? ' · '+s.producers[id] : (permanent || item.max>1) ? ' · '+level+'/'+item.max : '';
         const name = node.querySelector('h3');
         name.textContent = title+count;
         if (!q.unlocked) name.insertAdjacentHTML('beforeend',icon('lock'));
@@ -210,13 +231,19 @@ export function refreshRows(list, page, s, t, fmt, quantity) {
             ? '+'+fmt(game.producerRate(s,id))+'/'+t('perSecond')+' '+t('fromEach')
             : t(id+'Desc');
         let note = '';
+        if (q.unlocked && (permanent || page==='upgrades')) {
+            const show = n => id==='heirloom' ? t(game.TOOLS[n].id) : String(n * item.effect);
+            note = show(level)+(q.owned?'':' → '+show(level+1));
+        }
         if (!q.unlocked) {
-            if (auto) note = t('unlockAt')+' '+fmt(item.unlock);
+            if (auto) note = t('unlockAt')+' '+fmt(game.unlockAt(s,item));
+            if (item.tech) note = t('blueprints')+' · '+item.tech;
+            if (id==='batch') note = t('needPrevious')+' · '+t('electric');
             if (item.producer) note = t('needProducer')+' '+t(item.producer);
         } else if (auto) {
             const next = game.MILESTONES.find(n=>s.producers[id]<n);
             if (quantity==='max') note = q.count ? t('buyLabel')+' ×'+q.count : t('unavailable');
-            else if (next) note = t('milestone')+' '+next+' · ×'+game.MILESTONE_FACTOR;
+            else if (next) note = t('milestone')+' '+next+' · +'+(game.MILESTONE_PERCENT+game.effect(s,'milestones'))+'%';
         }
         node.querySelector('small').textContent = note;
         node.classList.toggle('locked', !q.unlocked);

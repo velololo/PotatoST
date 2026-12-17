@@ -1,14 +1,12 @@
-import { UNIT } from './bignumber.mjs';
+import { UNIT, potatoes, limit } from './bignumber.mjs';
 import {
-    TOOLS, PRODUCERS, PERMANENT, UPGRADES, UPGRADE, GROWTH,
-    MILESTONES, MILESTONE_FACTOR, OFFLINE_HOURS, CRIT, SPECIAL,
+    TOOLS, PRODUCERS, UPGRADE, GROWTH, WORK, effect, COMBO,
+    MILESTONES, MILESTONE_PERCENT, OFFLINE_HOURS, CRIT, SPECIAL,
 } from './config.mjs';
 
-// sum[n] stores the cost of the first n units, with each price individually
-// rounded up *before* adding. Integer division keeps 1.15 exact even for n>5000.
-const prices = new Map(PRODUCERS.map(item => [
-    item.id, { sum: [0n], numerator: item.cost / UNIT, denominator: 1n },
-]));
+const producers = new Map(PRODUCERS.map(item => [item.id, item]));
+const prices = new Map();
+const percent = (n, pct) => n * BigInt(pct) / 100n;
 
 function extend(table) {
     const { numerator, denominator, sum } = table;
@@ -18,9 +16,19 @@ function extend(table) {
     table.denominator *= GROWTH.denominator;
 }
 
+export function unlockAt(s, producer) {
+    return percent(producer.unlock, 100 - effect(s,'patents'));
+}
+
 function bulk(state, producer, quantity) {
     const n = state.producers[producer.id];
-    const table = prices.get(producer.id);
+    const factor = 100 - effect(state,'discount');
+    let table = prices.get(producer.id);
+    // Discounts apply before the per-unit ceiling, including for MAX.
+    if (table?.factor !== factor) {
+        table = { sum:[0n], numerator:producer.cost / UNIT * BigInt(factor), denominator:100n, factor };
+        prices.set(producer.id, table);
+    }
     const sum = table.sum;
     let count = quantity;
     if (quantity === 'max') {
@@ -36,33 +44,38 @@ function bulk(state, producer, quantity) {
     const end = n + Math.max(1, count);
     while (sum.length <= end) extend(table);
     const cost = sum[end] - sum[n];
-    const unlocked = state.cycle >= producer.unlock;
+    const unlocked = state.cycle >= unlockAt(state,producer);
     return { cost, count, unlocked, owned: false, canBuy: unlocked && cost <= state.balance };
 }
 
-export function quote(state, id, quantity = 1) {
-    const producer = PRODUCERS.find(item => item.id === id);
-    if (producer && [1, 10, 100, 'max'].includes(quantity)) return bulk(state, producer, quantity);
+export function permanentCost(item, level) {
+    return item.cost * BigInt(1 + level + Math.floor(level * level / 3));
+}
 
+export function quote(state, id, quantity = 1) {
+    const producer = producers.get(id);
+    if (producer && [1, 10, 100, 'max'].includes(quantity)) return bulk(state, producer, quantity);
     const tool = TOOLS.findIndex(item => item.id === id);
-    const permanent = PERMANENT.find(item => item.id === id);
-    const upgrade = UPGRADES.find(item => item.id === id);
+    const item = Object.hasOwn(UPGRADE,id) && UPGRADE[id];
     let unlocked = true, owned = false, budget = state.balance, cost;
-    if (quantity !== 1 || (tool < 0 && !upgrade && !permanent)) {
+    if (quantity !== 1 || (tool < 0 && !item)) {
         return { count: 0, cost: 0n, unlocked: false, owned: false, canBuy: false };
     }
     if (tool !== -1) {
         owned = state.tool >= tool;
         unlocked = state.tool >= tool - 1;
         cost = TOOLS[tool].cost;
-    } else if (permanent) {
-        owned = state.permanent[id] >= permanent.max;
+    } else if (item.group) {
+        owned = state.permanent[id] >= item.max;
         budget = state.starch;
-        cost = permanent.cost * (1n + BigInt(state.permanent[id]));
+        cost = permanentCost(item,state.permanent[id]);
     } else {
-        owned = state.upgrades.includes(id);
-        unlocked = !upgrade.producer || state.producers[upgrade.producer] > 0;
-        cost = upgrade.cost;
+        const level = state.upgrades[id];
+        owned = level >= item.max;
+        unlocked = (!item.producer || state.producers[item.producer] > 0) &&
+            (!item.tech || state.permanent.blueprints >= item.tech) &&
+            (id !== 'batch' || TOOLS[state.tool].power >= WORK);
+        cost = item.cost * BigInt(item.growth) ** BigInt(level);
     }
     return { count: 1, cost, unlocked, owned, canBuy: unlocked && !owned && cost <= budget };
 }
@@ -72,68 +85,86 @@ export function purchase(state, id, quantity) {
     if (!canBuy) return false;
     if (Object.hasOwn(state.permanent, id)) {
         state.starch -= cost;
+        state.spent = limit(state.spent + cost);
         state.permanent[id]++;
     } else {
         state.balance -= cost;
         const tool = TOOLS.findIndex(item => item.id === id);
         if (tool !== -1) state.tool = tool;
         else if (Object.hasOwn(state.producers, id)) state.producers[id] += count;
-        else state.upgrades.push(id);
+        else state.upgrades[id]++;
     }
     return true;
 }
 
-export function power(state) {
-    let base = TOOLS[state.tool].power * (1 + state.permanent.muscle * UPGRADE.muscle.extra);
-    if (state.upgrades.includes('teamwork')) {
-        const total = Object.values(state.producers).reduce((a, b) => a + b, 0);
-        base += Math.floor(total / UPGRADE.teamwork.group);
+export function combo(s) {
+    return Math.max(0, s.chain - Math.max(0, s.at - s.lastClick - COMBO.grace) * COMBO.max / COMBO.decay);
+}
+export function comboBonus(s) {
+    return Math.floor(Math.max(0,combo(s)-COMBO.start) * (COMBO.bonus + effect(s,'tempo') + effect(s,'rhythm')) / (COMBO.max-COMBO.start));
+}
+export function goldBonus(s) {
+    return SPECIAL.bonus + effect(s,'luck') + effect(s,'gilding');
+}
+export function boostDuration(s) {
+    return SPECIAL.duration + effect(s,'rush') * 1000;
+}
+export function power(s) {
+    const base = TOOLS[s.tool].power;
+    let pct = 100 + effect(s,'polish') + comboBonus(s);
+    if (s.upgrades.teamwork) {
+        const total = Object.values(s.producers).reduce((a,b) => a+b,0);
+        pct += effect(s,'teamwork') * Math.floor(total / UPGRADE.teamwork.every);
     }
-    return base * (state.at < state.boosts.manual ? SPECIAL.multiplier : 1);
+    if (base >= WORK) pct += effect(s,'batch') + effect(s,'crates');
+    if (s.at < s.boosts.manual) pct += goldBonus(s);
+    return (base + effect(s,'training')) * pct * (100 + effect(s,'muscle')) / 10000;
+}
+export function criticalChance(s) {
+    return (CRIT.chance + effect(s,'focus') + effect(s,'precision')) / 100;
+}
+export function criticalMultiplier(s) {
+    return (CRIT.multiplier + effect(s,'edge') + effect(s,'keen')) / 100;
+}
+export function specialChance(s) {
+    return (SPECIAL.chance + effect(s,'selection') + effect(s,'mutation')) / 100;
+}
+export function offlineHours(s) {
+    return OFFLINE_HOURS + effect(s,'pantry') + effect(s,'freezer');
+}
+export function startingBalance(s) {
+    return potatoes(effect(s,'capital'));
 }
 
-export function criticalChance(state) {
-    return CRIT.chance + (state.upgrades.includes('focus') ? UPGRADE.focus.chance : 0);
+export function producerBonus(s, id) {
+    const milestone = MILESTONE_PERCENT + effect(s,'milestones');
+    const milestones = MILESTONES.filter(n => s.producers[id] >= n).length;
+    const otherTypes = s.permanent.network ? PRODUCERS.filter(p=>p.id!==id && s.producers[p.id]).length : 0;
+    return effect(s,id+'Boost') + effect(s,'logistics') + effect(s,id+'Mastery') +
+        milestones * milestone + effect(s,'network') * otherTypes +
+        effect(s,'line1') + effect(s,'line2') + effect(s,'line3');
 }
 
-export function specialChance(state) {
-    return SPECIAL.chance + state.permanent.mutation * UPGRADE.mutation.chance;
+function baseRate(s, producer) {
+    const local = percent(producer.rate, 100 + producerBonus(s,producer.id));
+    return percent(local, 100 + effect(s,'efficiency'));
 }
 
-export function offlineHours(state) {
-    return OFFLINE_HOURS + (state.upgrades.includes('pantry') ? UPGRADE.pantry.hours : 0)
-        + state.permanent.freezer * UPGRADE.freezer.hours;
+export function producerRate(s, id) {
+    const value = baseRate(s, producers.get(id));
+    return s.at < s.boosts.production ? percent(value,100 + goldBonus(s)) : value;
 }
 
-function baseRate(state, producer) {
-    const { id } = producer;
-    let amount = producer.rate;
-    for (const threshold of MILESTONES) {
-        if (state.producers[id] >= threshold) amount *= MILESTONE_FACTOR;
-    }
-    if (state.upgrades.includes(id + 'Boost')) amount *= UPGRADE[id + 'Boost'].factor;
-    if (state.upgrades.includes('logistics')) amount *= UPGRADE.logistics.factor;
-    const bonus = BigInt(state.permanent.efficiency) * UPGRADE.efficiency.percent;
-    return amount * (100n + bonus) / 100n;
-}
-
-function timed(state, value) {
-    return state.at < state.boosts.production ? value * BigInt(SPECIAL.multiplier) : value;
-}
-
-export function producerRate(state, id) {
-    return timed(state, baseRate(state, PRODUCERS.find(item => item.id === id)));
-}
-
-export function passive(state) {
+export function passive(s, offline = false) {
     let total = 0n;
     for (const producer of PRODUCERS) {
-        const count = state.producers[producer.id];
-        if (count) total += baseRate(state, producer) * BigInt(count);
+        const count = s.producers[producer.id];
+        if (count) total += baseRate(s, producer) * BigInt(count);
     }
-    return total;
+    return offline ? percent(total,100 + effect(s,'night')) : total;
 }
 
-export function rate(state) {
-    return timed(state, passive(state));
+export function rate(s, offline = false) {
+    const base = passive(s,offline);
+    return s.at < s.boosts.production ? percent(base,100 + goldBonus(s)) : base;
 }

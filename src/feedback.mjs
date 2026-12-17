@@ -9,7 +9,6 @@ const ribbon = `<svg viewBox="0 0 42 46" fill="#edb451" stroke="#925227" stroke-
 
 export function feedback($) {
     const audio = makeAudio();
-    let last = 0;
     const reduced = () => $('.game').classList.contains('reduced');
     const animate = () => !reduced() && !$('.game').classList.contains('still');
 
@@ -50,12 +49,10 @@ export function feedback($) {
     }
     function action(s, result, x, y, t, fmt) {
         if (!result.changed) return;
-        const settings = s.settings, now = performance.now(), strength = settings.intensity/100;
+        const settings = s.settings, strength = settings.intensity/100;
         const { gained, gold, critical } = result;
         const significant = gained || critical;
         if (gold) toast(t('gold'+gold),'coin');
-        if (!significant && settings.mode==='swipe' && now-last < 58) return;
-        last = now;
         audio.play(settings,critical?'critical':gained?'finish':'scrape');
         if (settings.vibrate && navigator.vibrate) {
             try { navigator.vibrate(critical?[24,22,32]:gained?24:8); } catch { /* Optional device API. */ }
@@ -73,7 +70,7 @@ export function feedback($) {
             particle(cx + rect.width * .7, cy + rect.height * .22, critical?'crit':'gain',
                 critical ? t('criticalHit')+' '+amount : amount,strength);
         }
-        if (!animate() || (!gained && settings.mode==='swipe')) return;
+        if (!animate()) return;
         const sprite = $('.sprite');
         sprite.getAnimations().forEach(a=>a.cancel());
         const angle = x < 150 ? 1 : -1;
