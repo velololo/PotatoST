@@ -2,3 +2,24 @@ dist/
 __pycache__/
 *.pyc
 st-failure.png
+
+# Local testing and diagnostics
+.venv/
+node_modules/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+Thumbs.db
+
+# Local credentials, exports and development snapshots
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc
+PotatoST-????-??-??.json
+*.bundle

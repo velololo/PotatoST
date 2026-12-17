@@ -10,7 +10,7 @@ from threading import Thread
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
-KEY = 'PotatoST/standalone/save'
+SAVE_SLOT = 'PotatoST/standalone/save'
 PROBE = """
     // Deterministic critical rolls and clock, with actual browser timers and events.
     Math.random = () => .5;
@@ -51,7 +51,7 @@ def pref(page, key):
 
 
 def get_save(page):
-    return json.loads(page.evaluate('k=>localStorage.getItem(k)', KEY))
+    return json.loads(page.evaluate('k=>localStorage.getItem(k)', SAVE_SLOT))
 
 
 def seed(page, coins=0, **changes):
