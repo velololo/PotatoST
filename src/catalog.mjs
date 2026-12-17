@@ -60,6 +60,7 @@ const entries = [
     ['goldRush', 'Дороже золота', 'Worth its weight', 'Очистить золотую картофелину.', 'Peel a golden potato.'],
     ['lucky', 'Ловкость рук', 'Sleight of hand', 'Выполнить критическую чистку.', 'Land a critical peel.'],
     ['collector', 'Семейный праздник', 'Family reunion', 'Собрать 100 бабушек за один цикл.', 'Recruit 100 grandmas in one cycle.'],
+    ['oneStroke', 'Одной лентой', 'One long ribbon', 'Снять всю кожуру за один непрерывный свайп без мгновенной чистки.', 'Peel a whole potato in one continuous swipe without instant peeling.'],
 ];
 
 export const catalog = { ru: {}, en: {} };

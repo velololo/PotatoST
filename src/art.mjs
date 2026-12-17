@@ -452,6 +452,7 @@ const drawings = {
 };
 
 const medals = {
+    oneStroke: 'peeler',
     first: 'potato', approval: 'granny', delegate: 'teamwork', capitalism: 'capital',
     professional: 'pro', belarus: 'mill', nasa: 'orbit', rebirth: 'prestige',
     roleplay: 'singularity', goldRush: 'achievements', lucky: 'focus', collector: 'battalion',

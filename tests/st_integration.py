@@ -1,6 +1,7 @@
 """Run against one or more local clean SillyTavern checkouts with npm dependencies.
 
     python tests/st_integration.py /path/to/SillyTavern
+    python tests/st_integration.py --profiles /path/to/SillyTavern
 
 Requires git, Python Playwright, Chromium and Node.js. Uses temporary copies,
 a read-only loopback Git fixture and a local deterministic Kobold stand-in.
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
@@ -215,7 +217,90 @@ def exercise(browser, origin, endpoint, fixture):
     page.close()
 
 
-def run(browser, checkout, tmp):
+def install_zip(server, handle):
+    version = json.loads((SOURCE / 'manifest.json').read_text())['version']
+    with zipfile.ZipFile(SOURCE / 'dist' / f'PotatoST-{version}.zip') as archive:
+        assert archive.testzip() is None
+        assert 'PotatoST/manifest.json' in archive.namelist()
+        archive.extractall(server / 'data' / handle / 'extensions')
+
+
+def profiles(browser, origin, server):
+    # A disposable server with its own data root and two local test profiles.
+    page = browser.new_page(viewport={'width': 390, 'height': 844},
+                            has_touch=True, is_mobile=True, locale='ru-RU')
+    page.set_default_timeout(30_000)
+    page.route('**/*', lambda route: route.continue_()
+               if route.request.url.startswith((origin + '/', 'blob:', 'data:')) else route.abort())
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(origin)
+
+    def login(handle):
+        page.wait_for_selector('#potatost-settings,.userHandle',state='attached')
+        if page.locator('.userHandle:visible').count():
+            page.locator('.userHandle:visible', has_text=handle).click()
+        page.wait_for_selector('#potatost-wand',state='attached')
+        page.wait_for_selector('.splash-screen',state='hidden')
+        assert page.evaluate('async () => (await import("/scripts/user.js")).getCurrentUserHandle()') == handle
+
+    def logout():
+        page.evaluate("""async()=>await fetch('/api/users/logout',{
+            method:'POST',headers:SillyTavern.getContext().getRequestHeaders()})""")
+        page.goto(origin)
+
+    def play():
+        page.click('#extensionsMenuButton')
+        page.click('#potatost-wand')
+        page.wait_for_selector('#potatost-root .sprite .tuber')
+        assert page.evaluate("""() => {
+            const root = document.querySelector('#potatost-root').shadowRoot;
+            const row = root.querySelector('header');
+            const r = root.querySelector('.potato').getBoundingClientRect();
+            return row.clientWidth >= row.scrollWidth && row.getBoundingClientRect().width <= innerWidth
+                && document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === root.host;
+        }""")
+
+    login('default-user')
+    created = page.evaluate("""async() => {
+        const r=await fetch('/api/users/create', {method:'POST',
+            headers:SillyTavern.getContext().getRequestHeaders(),
+            body:JSON.stringify({name:'Tester',handle:'tester'})});
+        return r.ok && (await r.json()).handle;
+    }""")
+    assert created == 'tester'
+    install_zip(server, 'tester')
+    potato = page.locator('#potatost-root .potato')
+    close = page.locator('#potatost-root [data-action=close]')
+    balance = page.locator('#potatost-root #balance')
+    play()
+    for _ in range(10):
+        potato.tap()
+    page.wait_for_function("""document.querySelector('#potatost-root')
+        .shadowRoot.querySelector('#balance').textContent !== '0'""")
+    saved = balance.inner_text()
+    size = page.locator('#potatost-root [data-action=size]')
+    size.tap()
+    page.locator('#potatost-root [data-action=minimize]').tap()
+    page.locator('#potatost-root .restore').tap()
+    size.tap()
+    assert saved == balance.inner_text()
+    close.click()
+    logout()
+    login('tester')
+    play()
+    assert balance.inner_text() == '0'
+    close.click()
+    logout()
+    login('default-user')
+    play()
+    assert saved == balance.inner_text()
+    close.click()
+    assert not errors, errors
+    page.close()
+
+
+def run(browser, checkout, tmp, multi=False):
     version = json.loads((checkout / 'package.json').read_text())['version']
     print(f'SillyTavern {version} · Chromium {browser.version}', flush=True)
     with ThreadingHTTPServer((HOST, 0), Fixture) as fixture:
@@ -226,6 +311,10 @@ def run(browser, checkout, tmp):
         endpoint = f'http://{HOST}:{fixture.server_port}'
         server = tmp / 'SillyTavern'
         copy_server(checkout, server, endpoint)
+        if multi:
+            config = server / 'config.yaml'
+            config.write_text(config.read_text().replace('enableUserAccounts: false','enableUserAccounts: true'))
+            install_zip(server, 'default-user')
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
         with socket.socket() as sock:
             sock.bind((HOST, 0))
@@ -246,7 +335,10 @@ def run(browser, checkout, tmp):
                 else:
                     raise TimeoutError('ST startup')
                 try:
-                    exercise(browser, f'http://{HOST}:{port}', endpoint, fixture)
+                    if multi:
+                        profiles(browser, f'http://{HOST}:{port}', server)
+                    else:
+                        exercise(browser, f'http://{HOST}:{port}', endpoint, fixture)
                 except Exception:
                     if os.environ.get('POTATOST_DEBUG'):
                         for context in browser.contexts:
@@ -264,11 +356,14 @@ def run(browser, checkout, tmp):
 
 
 if __name__ == '__main__':
+    multi = '--profiles' in sys.argv
+    if multi:
+        sys.argv.remove('--profiles')
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=shutil.which('chromium'))
         for path in sys.argv[1:]:
             with tempfile.TemporaryDirectory() as temporary:
-                run(browser, Path(path).resolve(), Path(temporary).resolve())
+                run(browser, Path(path).resolve(), Path(temporary).resolve(), multi)
         browser.close()

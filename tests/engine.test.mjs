@@ -244,6 +244,9 @@ test('prestige is optional, uses gross cycle production and keeps history and pe
 
 test('all achievement and catalog IDs exist in both languages and unlock only once', () => {
     const s = fund(createState(0), PRESTIGE_THRESHOLD);
+    const stroke = beginStroke(s, ordinary);
+    for (let x=35; x<284; x+=20) swipe(s,stroke,x,0,x,300);
+    assert.ok(s.achievements.includes('oneStroke'));
     buy(s, 'granny', 100);
     buy(s, 'orbit');
     for (const item of TOOLS.slice(1)) buy(s, item.id);
@@ -256,6 +259,16 @@ test('all achievement and catalog IDs exist in both languages and unlock only on
         }
         for (const { id } of STAGES) assert.ok(catalog[lang][id]);
     }
+});
+
+test('one continuous swipe achievement excludes several strokes and instant tools', () => {
+    const s = createState(0);
+    for (let x=35; x<284 && !s.manual; x+=20) swipe(s,beginStroke(s,ordinary),x,0,x,300);
+    assert.equal(s.manual,UNIT);
+    s.tool = TOOLS.findIndex(item => item.id === 'electric');
+    swipe(s,beginStroke(s,ordinary),150,0,150,300);
+    assert.equal(s.manual,2n*UNIT);
+    assert.ok(!s.achievements.includes('oneStroke'));
 });
 
 test('strict import validation, older schema migration and future schema rejection', () => {

@@ -20,11 +20,12 @@ export const ACHIEVEMENTS = [
     { id: 'goldRush', earned: s => s.golds > 0 },
     { id: 'lucky', earned: s => s.crits > 0 },
     { id: 'collector', earned: s => s.producers.granny >= 100 },
+    { id: 'oneStroke', earned: (_, event) => event === 'oneStroke' },
 ];
 
-export function award(state) {
+export function award(state, event) {
     if (state.achievements.length === ACHIEVEMENTS.length) return;
     for (const { id, earned } of ACHIEVEMENTS) {
-        if (!state.achievements.includes(id) && earned(state)) state.achievements.push(id);
+        if (!state.achievements.includes(id) && earned(state, event)) state.achievements.push(id);
     }
 }

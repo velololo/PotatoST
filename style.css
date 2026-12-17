@@ -3,6 +3,10 @@
     all: initial;
     position: fixed;
     inset: 0;
+    /* On mobile ST fixes body and the automatic containing height can be zero. */
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
     z-index: 11000;
     display: block;
     isolation: isolate;
@@ -15,14 +19,18 @@
     container: potato / size;
 }
 :host([hidden]), [hidden] {display:none!important}
-:host([data-compact]) {
-    inset: auto 12px 12px auto;
+:host([data-compact]:not([data-mini])) {
+    inset: max(18px, 100dvh - 742px) 12px auto auto;
     width: min(440px,100vw - 24px);
     height: min(730px,100dvh - 30px);
     border-radius: 22px;
     box-shadow: 0 12px 50px #23100659,0 0 0 2px #80491c;
 }
-:host([data-mini]) { inset:auto 20px max(16px, env(safe-area-inset-bottom)) auto; width:70px; height:76px; }
+:host([data-mini]) {
+    inset: max(0px, 100dvh - 148px - env(safe-area-inset-bottom)) 16px auto auto;
+    width:70px;
+    height:76px;
+}
 *,*::before,*::after {box-sizing:border-box}
 .body,.game {height:100%;width:100%}
 .game {

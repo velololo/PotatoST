@@ -1,7 +1,7 @@
 import { award } from './achievements.mjs';
 import { potatoes, increment, limit } from './bignumber.mjs';
 import { VERSION } from './codec.mjs';
-import { CRIT, FIRST_SEED, HOUR, PERMANENT, PRODUCERS, SPECIAL } from './config.mjs';
+import { CRIT, FIRST_SEED, HOUR, PERMANENT, PRODUCERS, SPECIAL, WORK } from './config.mjs';
 import { criticalChance, offlineHours, passive, power, purchase, rate, specialChance } from './economy.mjs';
 import { newPotato, peelClick, peelSwipe, progress } from './peeling.mjs';
 import { prestigeReward, resetCycle } from './prestige.mjs';
@@ -89,7 +89,7 @@ function nextPotato(state, random) {
 export function beginStroke(state, random = Math.random) {
     const crit = random() < criticalChance(state);
     return {
-        potato: state.potato, crit, random, applied: false,
+        potato: state.potato, crit, random, applied: false, removed: 0,
         work: power(state) * (crit ? CRIT.multiplier : 1),
     };
 }
@@ -135,6 +135,9 @@ export function click(state, random = Math.random) {
 export function swipe(state, stroke, x1, y1, x2, y2) {
     if (stroke.potato !== state.potato || ![x1, y1, x2, y2].every(Number.isFinite)) return noChange();
     const before = progress(state.potato);
+    const used = state.potato.used;
     const count = peelSwipe(state.potato, stroke.work, x1, y1, x2, y2);
+    stroke.removed += state.potato.used - used;
+    if (count && stroke.work < WORK && stroke.removed === state.potato.used) award(state, 'oneStroke');
     return finishAction(state, stroke, count, before);
 }
