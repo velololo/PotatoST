@@ -21,7 +21,7 @@ Install on the device that runs the SillyTavern server. You can play from any su
 ### SillyTavern extension manager
 
 1. In SillyTavern, open **Extensions → Install extension**.
-2. Paste `https://github.com/velololo/PotatoST`. Enter `development` in **Branch or tag name**.
+2. Paste `https://github.com/velololo/PotatoST`. Leave **Branch or tag name** blank to install from the default branch, `main`.
 3. Check that the owner is `velololo`, confirm the installation and reload SillyTavern.
 4. Choose **PotatoST** in the magic wand menu next to the message box or in the **Extensions** panel.
 
@@ -31,7 +31,7 @@ The public repository requires no GitHub token. If Git is unavailable on the ser
 
 Use whichever archive you have available.
 
-- **GitHub source archive.** Select the `development` branch on GitHub and choose **Code → Download ZIP**. Extract the archive, rename the extracted `PotatoST-development` folder to `PotatoST` and copy it into your profile's extensions directory.
+- **GitHub source archive.** Select the `main` branch on GitHub and choose **Code → Download ZIP**. Extract the archive, rename the extracted `PotatoST-main` folder to `PotatoST` and copy it into your profile's extensions directory.
 - **Installable ZIP.** Extract `PotatoST-0.1.0.zip` directly into your profile's extensions directory. This archive already includes the `PotatoST` folder. You can generate it from the source with `python tools/package.py`.
 
 The final path should be `SillyTavern/data/<profile>/extensions/PotatoST/manifest.json`. Single-user installations typically use `default-user`. If you configured a different data directory, start from that directory.
