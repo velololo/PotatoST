@@ -42,7 +42,7 @@ export function layout(t, standalone) {
                 <div class="buffs"></div>
                 <div class="play">
                     <div class="shade"></div>
-                    <button class="potato" data-action="peel" aria-label="${t('peelAction')}" title="${t('keyboardHint')}">
+                    <button class="potato" data-action="peel" aria-label="${t('peelAction')}" aria-keyshortcuts="Enter Space">
                         <span class="sprite"></span>
                     </button>
                     <div class="glints" aria-hidden="true">${icon('sparkle').repeat(4)}</div>
@@ -93,7 +93,7 @@ function settingsView(t, settings) {
     const range = key => `<label>${t(key)}<input type="range" min="${RANGES[key][0]}" max="${RANGES[key][1]}" data-pref="${key}" value="${settings[key]}"><output>${settings[key]}%</output></label>`;
     const flag = key => `<label>${t(key)}<input type="checkbox" data-pref="${key}" ${settings[key]?'checked':''} ${key==='vibrate' && !navigator.vibrate ? 'disabled':''}></label>`;
     return `<div class="prefs">
-        ${select('language',['auto','ru','en'],{auto:t('autoLocale'),ru:'Русский',en:'English'})}
+        ${select('language',['auto','ru','en'],{auto:t('autoLocale'),ru:t('russian'),en:t('english')})}
         ${select('mode',['click','swipe'])}
         <p>${t('keyboardHint')}</p>
         <h3>${t('feedback')}</h3>
@@ -130,6 +130,17 @@ function summary(title, value) {
     return `<div class="stat"><span>${title}</span> <b>${value}</b></div>`;
 }
 
+function statistics(s,t,fmt) {
+    const pct = number => Math.round(number*100)+'%';
+    return {
+        cycleStat: fmt(s.cycle), lifetimeStat: fmt(s.lifetime), manualStat: fmt(s.manual),
+        autoStat: fmt(s.auto), rateStat: fmt(game.rate(s)), powerStat: game.power(s)+' / '+game.WORK,
+        critStat: pct(game.criticalChance(s)), critCount: s.crits, specialStat: pct(game.specialChance(s)),
+        goldStat: s.golds, offlineStat: game.offlineHours(s)+' '+t('hours'), resetsStat: s.resets,
+        starchLabel: fmt(s.starch * game.UNIT),
+    };
+}
+
 export function renderPage(page, s, t, fmt) {
     switch (page) {
         case 'auto':
@@ -149,17 +160,8 @@ export function renderPage(page, s, t, fmt) {
                     ${svgArt(id)}<div class="copy"><h3>${t(id)}</h3><span>${t(id+'Desc')}</span></div>
                     ${icon(s.achievements.includes(id)?'check':'lock')}
                 </article>`).join('');
-        case 'statistics': {
-            const pct = number => Math.round(number*100)+'%';
-            const values = {
-                cycleStat: fmt(s.cycle), lifetimeStat: fmt(s.lifetime), manualStat: fmt(s.manual),
-                autoStat: fmt(s.auto), rateStat: fmt(game.rate(s)), powerStat: game.power(s)+' / '+game.WORK,
-                critStat: pct(game.criticalChance(s)), critCount: s.crits, specialStat: pct(game.specialChance(s)),
-                goldStat: s.golds, offlineStat: game.offlineHours(s)+' '+t('hours'), resetsStat: s.resets,
-                starchLabel: fmt(s.starch * game.UNIT),
-            };
-            return Object.entries(values).map(([label,value]) => summary(t(label),value)).join('');
-        }
+        case 'statistics':
+            return Object.entries(statistics(s,t,fmt)).map(([label,value]) => summary(t(label),value)).join('');
         case 'prestige':
             return `<div class="rebirth">
                 ${summary(t('starchLabel'),fmt(s.starch*game.UNIT))}
@@ -173,7 +175,16 @@ export function renderPage(page, s, t, fmt) {
 
 export function refreshRows(list, page, s, t, fmt, quantity) {
     const permanent = page === 'prestige', auto = page === 'auto';
+    if (page === 'statistics') {
+        const values = Object.values(statistics(s,t,fmt));
+        list.querySelectorAll('.stat b').forEach((node,i)=>{
+            if (node.textContent !== String(values[i])) node.textContent = values[i];
+        });
+    }
+    if (page === 'stages') list.querySelector('.stat b').textContent = fmt(s.cycle);
+    if (!Object.hasOwn(shops,page)) return;
     if (permanent) {
+        list.querySelector('.stat b').textContent = fmt(s.starch * game.UNIT);
         const reward = game.prestigeReward(s);
         list.querySelector('#reward').textContent = '+'+fmt(reward * game.UNIT);
         list.querySelector('[data-action="cycle"]').disabled = !reward;
@@ -191,7 +202,10 @@ export function refreshRows(list, page, s, t, fmt, quantity) {
         const button = node.querySelector('button');
         const title = t(id);
         const count = auto ? ' · '+s.producers[id] : permanent ? ' · '+s.permanent[id]+'/'+item.max : '';
-        node.querySelector('h3').textContent = title+count;
+        const name = node.querySelector('h3');
+        name.textContent = title+count;
+        if (!q.unlocked) name.insertAdjacentHTML('beforeend',icon('lock'));
+        if (auto) node.title = t(id+'Desc');
         node.querySelector('.copy span').textContent = auto
             ? '+'+fmt(game.producerRate(s,id))+'/'+t('perSecond')+' '+t('fromEach')
             : t(id+'Desc');
@@ -199,7 +213,11 @@ export function refreshRows(list, page, s, t, fmt, quantity) {
         if (!q.unlocked) {
             if (auto) note = t('unlockAt')+' '+fmt(item.unlock);
             if (item.producer) note = t('needProducer')+' '+t(item.producer);
-        } else if (auto && quantity==='max') note = t('buyLabel')+' ×'+q.count;
+        } else if (auto) {
+            const next = game.MILESTONES.find(n=>s.producers[id]<n);
+            if (quantity==='max') note = q.count ? t('buyLabel')+' ×'+q.count : t('unavailable');
+            else if (next) note = t('milestone')+' '+next+' · ×'+game.MILESTONE_FACTOR;
+        }
         node.querySelector('small').textContent = note;
         node.classList.toggle('locked', !q.unlocked);
         node.classList.toggle('owned', q.owned);

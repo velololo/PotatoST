@@ -2,6 +2,7 @@ import { catalog } from './catalog.mjs';
 
 const strings = {
     ru: {
+        milestone:'При количестве', russian:'Русский', english:'English',
         peelTab:'Чистка', toolsTab:'Инструменты', autoTab:'Автоматизация', upgradesTab:'Улучшения',
         achievementsTab:'Достижения', prestigeTab:'Престиж', statisticsTab:'Статистика', settingsTab:'Настройки',
         stagesTab:'Этапы производства', balanceLabel:'Очищенный картофель', perSecond:'с', starchLabel:'Крахмал',
@@ -38,6 +39,7 @@ const strings = {
         keyboardHint:'Пробел или Enter для чистки. Esc для возврата.', loading:'Загрузка…', unavailable:'Недоступно',
     },
     en: {
+        milestone:'At', russian:'Русский', english:'English',
         peelTab:'Peel', toolsTab:'Tools', autoTab:'Automation', upgradesTab:'Upgrades',
         achievementsTab:'Achievements', prestigeTab:'Prestige', statisticsTab:'Statistics', settingsTab:'Settings',
         stagesTab:'Production stages', balanceLabel:'Peeled potatoes', perSecond:'s', starchLabel:'Starch',

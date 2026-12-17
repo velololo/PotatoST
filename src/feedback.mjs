@@ -20,7 +20,7 @@ export function feedback($) {
         if (art) item.innerHTML = svgArt(art);
         item.append(message);
         container.append(item);
-        item.animate([{opacity:1},{opacity:1,offset:.87},{opacity:reduced()?1:0}], 3300)
+        item.animate([{opacity:1},{opacity:1,offset:.87},{opacity:animate()?0:1}], 3300)
             .onfinish = () => item.remove();
     }
     function particle(x, y, kind, value, intensity) {
@@ -73,7 +73,7 @@ export function feedback($) {
             particle(cx + rect.width * .7, cy + rect.height * .22, critical?'crit':'gain',
                 critical ? t('criticalHit')+' '+amount : amount,strength);
         }
-        if (!animate()) return;
+        if (!animate() || (!gained && settings.mode==='swipe')) return;
         const sprite = $('.sprite');
         sprite.getAnimations().forEach(a=>a.cancel());
         const angle = x < 150 ? 1 : -1;
@@ -87,5 +87,21 @@ export function feedback($) {
         ];
         sprite.animate(keyframes,{duration:gained?265:155,easing:'ease-out'});
     }
-    return { audio, toast, action };
+
+    // Let the player see the fully peeled surface even though the next
+    // potato is already playable. Only one outgoing sprite can exist.
+    function complete() {
+        $('.finished')?.remove();
+        if (!animate()) return;
+        const old = $('.sprite .tuber');
+        old.querySelector('.skin-mask').removeAttribute('d');
+        old.classList.add('finished');
+        $('.potato').append(old);
+        old.animate([
+            {opacity:1,transform:'scale(1)'},
+            {opacity:1,transform:'scale(1.035)',offset:.42},
+            {opacity:0,transform:'translateY(-13%) scale(.91) rotate(6deg)'},
+        ], {duration:184, easing:'ease-out'}).onfinish = () => old.remove();
+    }
+    return { audio, toast, action, complete };
 }

@@ -125,7 +125,7 @@ def exercise(browser, origin, endpoint, fixture):
         page.wait_for_selector('.splash-screen', state='hidden')
 
     def peel():
-        # The idle animation keeps moving the button between animation frames.
+        # Use actual mouse events in the centre of the playing surface.
         box = potato.bounding_box()
         page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
 
@@ -181,8 +181,11 @@ def exercise(browser, origin, endpoint, fixture):
     assert context('return ctx.chat.length') == before + 2
     messages = context('return ctx.chat.map(x => x.mes)')
     potato.press('Enter')
+    page.wait_for_function('() => new Promise(done => requestAnimationFrame(() => done(true)))')
     assert messages == context('return ctx.chat.map(x => x.mes)')
     saved = balance.inner_text()
+    mask = page.locator('#potatost-root .sprite .skin-mask')
+    skin = mask.get_attribute('d')
     context('await ctx.openCharacterChat("OtherChat")')
     assert context('return ctx.getCurrentChatId()') == 'OtherChat'
     context('await ctx.selectCharacterById(1, {switchMenu:false})')
@@ -202,7 +205,8 @@ def exercise(browser, origin, endpoint, fixture):
     page.reload()
     ready()
     open_wand()
-    assert balance.inner_text() == saved
+    assert balance.inner_text() == saved, (balance.inner_text(),saved)
+    assert mask.get_attribute('d') == skin
     assert mimes and all('javascript' in mime for mime in mimes)
     assert len(fixture.prompts) == 1
     context("const m=await import('/scripts/extensions.js'); await m.disableExtension('third-party/PotatoST',false)")
@@ -227,7 +231,7 @@ def run(browser, checkout, tmp):
             sock.bind((HOST, 0))
             port = sock.getsockname()[1]
         with (tmp / 'server.log').open('w+') as log:
-            process = subprocess.Popen(['node', 'server.js', '--port', str(port)], cwd=server,
+            process = subprocess.Popen(['node', '--preserve-symlinks', 'server.js', '--port', str(port)], cwd=server,
                                        stdout=log, stderr=subprocess.STDOUT)
             try:
                 for _ in range(240):

@@ -1,7 +1,7 @@
 import * as game from './engine.mjs';
 import { createStore } from './storage.mjs';
 import { defaultSettings, validateSettings, COLORS } from './settings.mjs';
-import { layout, renderPage, refreshRows, shops, quantities, saveButtons, control, svgArt } from './views.mjs';
+import { layout, renderPage, refreshRows, quantities, saveButtons, control, svgArt } from './views.mjs';
 import { translator } from './i18n.mjs';
 import { scene } from './scene.mjs';
 import { renderPotato, updatePotato } from './potato.mjs';
@@ -74,7 +74,10 @@ export function createGame({profile, locale, standalone = false}) {
         warning.hidden = !['quota','memory'].includes(status);
         warning.textContent = warning.hidden ? '' : t(status);
         box.hidden = store.writable;
-        if (box.hidden) return;
+        if (box.hidden) {
+            box.replaceChildren();
+            return;
+        }
         box.innerHTML = `<section><p>${t(status)}</p>` +
             (status==='busy' ? `<button data-action="retry">${t('retry')}</button>` : saveButtons(t)) +
             `<button data-action="minimize">${t('minimize')}</button></section>`;
@@ -96,7 +99,7 @@ export function createGame({profile, locale, standalone = false}) {
         $('[data-action="size"]').outerHTML = control('size', compact?'expand':'collapse',t(compact?'maximize':'shrink'));
         $('[data-action="sound"]').outerHTML = control('sound', settings.sound?'volume':'mute', t(settings.sound?'soundOff':'soundOn'));
         const swipe = settings.mode==='swipe';
-        $('.tip').innerHTML = icon(swipe?'swipe':'tap')+t(swipe?'hintSwipe':'hintClick');
+        $('.tip').innerHTML = icon(swipe?'swipe':'tap')+t(swipe?'hintSwipe':'hintClick')+icon('switch');
         $('.potato').classList.toggle('swiping',swipe);
     }
 
@@ -113,13 +116,13 @@ export function createGame({profile, locale, standalone = false}) {
         pageDirty = true;
         drawPage();
         $('.list').scrollTop = 0;
-        if (scroll) $('main').scrollTop = $('aside').offsetTop;
+        if (scroll && $('main').scrollHeight > $('main').clientHeight) $('main').scrollTop = $('aside').offsetTop;
     }
 
     function drawPage() {
         const s = store.state;
         const list = $('.list');
-        if (pageDirty || page==='statistics' || page==='stages') {
+        if (pageDirty) {
             list.innerHTML = renderPage(page,s,t,fmt);
             list.dataset.page = page;
             pageDirty = false;
@@ -131,7 +134,7 @@ export function createGame({profile, locale, standalone = false}) {
                 }
             }
         }
-        if (Object.hasOwn(shops,page)) refreshRows(list,page,s,t,fmt,quantity);
+        refreshRows(list,page,s,t,fmt,quantity);
     }
 
     function draw() {
@@ -143,7 +146,9 @@ export function createGame({profile, locale, standalone = false}) {
             if (lastStage !== undefined && next>lastStage) fx.toast(t('newStage')+' · '+stageName,'potato');
             lastStage = next;
             $('.scene').innerHTML = scene(next);
+            $('.scene').classList.toggle('space', next >= 6);
             $('.stage span').textContent = stageName;
+            if (page==='stages') pageDirty = true;
         }
         if (s.achievements.length > awards) {
             fx.toast(t(s.achievements.at(-1)), 'achievements');
@@ -157,17 +162,21 @@ export function createGame({profile, locale, standalone = false}) {
             $('.meter-title b').textContent = t(id);
         }
         if (playing !== s.potato) {
+            if (playing && game.progress(playing) === 1) fx.complete();
             playing = s.potato;
             $('.sprite').innerHTML = renderPotato(playing,s.settings);
-        } else if (playing.used !== lastUsed) updatePotato($('.tuber'),playing);
+        } else if (playing.used !== lastUsed) updatePotato($('.sprite .tuber'),playing);
         lastUsed = playing.used;
         const pct = Math.min(99,Math.round(game.progress(playing)*100));
         $('.meter-title strong').textContent = pct+'%';
         $('.track').setAttribute('aria-valuenow',pct);
         $('.track span').style.width = pct+'%';
-        $('#balance').textContent = fmt(s.balance);
-        $('#starch').textContent = fmt(s.starch*game.UNIT);
-        $('#rate').textContent = '+'+fmt(game.rate(s))+'/'+t('perSecond');
+        const total = fmt(s.balance), starch = fmt(s.starch*game.UNIT);
+        const speed = '+'+fmt(game.rate(s))+'/'+t('perSecond');
+        $('#balance').textContent = total;
+        $('#starch').textContent = starch;
+        $('#rate').textContent = speed;
+        $('.resources').classList.toggle('long', total.length+speed.length > 8 || starch.length > 5);
         $('.buffs').textContent = Object.entries(s.boosts).filter(([,end])=>end>s.at)
             .map(([k,end])=>t(k+'Buff')+' ×'+game.SPECIAL.multiplier+' · '+Math.ceil((end-s.at)/1000)+t('perSecond')).join(' / ');
         drawPage();
@@ -216,9 +225,17 @@ export function createGame({profile, locale, standalone = false}) {
         visible = true;
         host.hidden = false;
         host.removeAttribute('data-mini');
-        if (!$('.game')) body.innerHTML = layout(t,standalone);
+        // A real zero is meaningful. Don't expose a provisional balance or
+        // interactive buttons while waiting for the profile's writer lock.
+        body.textContent = t('loading');
         await resume();
-        if (visible && store.writable) $('.potato').focus({preventScroll:true});
+        if (visible && store.writable) {
+            const target = $('.potato');
+            // Space works immediately. Keep normal focus rings for Tab navigation.
+            target.classList.add('initial');
+            target.addEventListener('blur', () => target.classList.remove('initial'), {once:true});
+            target.focus({preventScroll:true});
+        }
     }
 
     function close(minimized=false) {
@@ -356,7 +373,7 @@ export function createGame({profile, locale, standalone = false}) {
             return;
         }
         if (buy) {
-            fx.audio.unlock();
+            if (prefs().sound) fx.audio.unlock();
             if (game.buy(s,buy,page==='auto'?quantity:1)) {
                 fx.audio.play(prefs(),'buy');
                 draw();
@@ -433,7 +450,7 @@ export function createGame({profile, locale, standalone = false}) {
         const button = event.target.closest('.potato');
         if (!button || pointer || !event.isPrimary || event.button!==0 || !store.writable || paused || question) return;
         const s = store.state;
-        const box = button.getBoundingClientRect();
+        const box = $('.sprite .tuber').getBoundingClientRect();
         const [x,y] = point(event,box);
         const swiping = prefs().mode==='swipe';
         if (!swiping && !hitTest(s.potato,x,y)) return;

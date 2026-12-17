@@ -1,4 +1,5 @@
 const shapes = {
+    switch:'<path d="M3 8h17l-4-4M21 16H4l4 4"/>',
     volume: '<path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor"/><path d="M16 8q4 4 0 8m3-11q7 7 0 14"/>',
     mute: '<path d="M3 9h4l5-4v14l-5-4H3z" fill="currentColor"/><path d="m16 10 5 5m0-5-5 5"/>',
     settings: '<path d="m10 2-.6 2.4-2 .9L5 4.5 2.7 8.3l1.9 1.8v3.8l-1.9 1.8L5 19.5l2.4-.8 2 .9L10 22h4l.6-2.4 2-.9 2.4.8 2.3-3.8-1.9-1.8v-3.8l1.9-1.8L19 4.5l-2.4.8-2-.9L14 2z"/><circle cx="12" cy="12" r="3.3"/>',
