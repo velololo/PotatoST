@@ -1,0 +1,16 @@
+{
+  "display_name": "PotatoST",
+  "loading_order": 90,
+  "requires": [],
+  "optional": [],
+  "minimum_client_version": "1.18.0",
+  "js": "index.js",
+  "author": "The Raptor Conspiracy / velololo",
+  "version": "0.1.0",
+  "auto_update": false,
+  "hooks": {
+    "activate": "activate",
+    "disable": "deactivate",
+    "delete": "deactivate"
+  }
+}

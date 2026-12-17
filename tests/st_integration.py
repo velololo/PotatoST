@@ -1,0 +1,270 @@
+"""Run against one or more local clean SillyTavern checkouts with npm dependencies.
+
+    python tests/st_integration.py /path/to/SillyTavern
+
+Requires git, Python Playwright, Chromium and Node.js. Uses temporary copies,
+a read-only loopback Git fixture and a local deterministic Kobold stand-in.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+
+SOURCE = Path(__file__).resolve().parents[1]
+HOST = '127.0.0.1'
+RESPONSE = 'This is a local integration test response.'
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def reply(self, body):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if url.path in ('/PotatoST/info/refs', '/PotatoST/git-upload-pack') and url.query in ('', 'service=git-upload-pack'):
+            env = dict(os.environ, GIT_PROJECT_ROOT=str(self.server.repository.parent),
+                       GIT_HTTP_EXPORT_ALL='1', PATH_INFO=url.path, REQUEST_METHOD=self.command,
+                       QUERY_STRING=url.query, CONTENT_TYPE=self.headers.get('Content-Type', ''),
+                       CONTENT_LENGTH=str(len(body)), REMOTE_ADDR=HOST)
+            raw = subprocess.check_output(['git', 'http-backend'], env=env, input=body)
+            headers, data = raw.split(b'\r\n\r\n', 1)
+            self.send_response(200)
+            for header in headers.decode().split('\r\n'):
+                self.send_header(*header.split(': ', 1))
+            self.end_headers()
+            self.wfile.write(data)
+        elif url.path.endswith('/version'):
+            self.reply({'result': '1.2.0'})
+        elif url.path == '/api/v1/model':
+            self.reply({'result': 'LocalTest'})
+        elif url.path == '/api/v1/generate':
+            self.server.prompts.append(json.loads(body)['prompt'])
+            self.server.resume.wait(timeout=30)
+            self.reply({'results': [{'text': RESPONSE}]})
+        else:
+            self.send_error(404)
+
+    do_POST = do_GET
+
+
+def snapshot(repository, revision):
+    def git(*args):
+        subprocess.run(['git', '-C', repository, *args], check=True, stdout=subprocess.DEVNULL)
+
+    if revision == 1:
+        repository.mkdir(parents=True)
+        for file in ('index.js', 'manifest.json', 'style.css', 'Nunito.ttf', 'OFL-Nunito.txt'):
+            shutil.copy(SOURCE / file, repository)
+        shutil.copytree(SOURCE / 'src', repository / 'src')
+        git('init', '-b', 'testing')
+    (repository / 'revision.txt').write_text(str(revision))
+    git('add', '.')
+    git('-c', 'user.name=Local Test', '-c', 'user.email=test@example.invalid',
+        'commit', '-m', 'Test fixture ' + str(revision))
+
+
+def copy_server(checkout, root, endpoint):
+    root.mkdir()
+    for folder in ('public', 'default', 'src'):
+        shutil.copytree(checkout / folder, root / folder, ignore=shutil.ignore_patterns('third-party'))
+    for file in ('package.json', 'server.js', 'plugins.js', 'webpack.config.js'):
+        shutil.copy(checkout / file, root)
+    (root / 'node_modules').symlink_to(checkout / 'node_modules', target_is_directory=True)
+    config = (root / 'default/config.yaml').read_text()
+    config = config.replace('  enabled: true', '  enabled: false', 1)
+    config = config.replace('autoDownload: true', 'autoDownload: false').replace('autoUpdate: true', 'autoUpdate: false')
+    assert '\nlisten: false' in config and 'enabled: false' in config.split('browserLaunch:')[1].split('browser:')[0]
+    (root / 'config.yaml').write_text(config)
+    content = root / 'default/content'
+    settings_file = content / 'settings.json'
+    settings = json.loads(settings_file.read_text())
+    settings.update(firstRun=False, main_api='kobold', api_server=endpoint + '/api')
+    settings['kai_settings'].update(api_server=settings['api_server'], streaming_kobold=False)
+    settings['extension_settings'].update(notifyUpdates=False)
+    settings_file.write_text(json.dumps(settings))
+    characters = root / 'data/default-user/characters'
+    characters.mkdir(parents=True)
+    shutil.copy(content / 'default_Seraphina.png', characters / 'Other.png')
+
+
+def exercise(browser, origin, endpoint, fixture):
+    page = browser.new_page(viewport={'width': 1366, 'height': 876}, locale='en-US')
+    page.set_default_timeout(30_000)
+    errors, mimes = [], []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.on('response', lambda r: mimes.append(r.headers.get('content-type', ''))
+            if '/PotatoST/' in r.url and r.url.endswith('.mjs') else None)
+    page.route('**/*', lambda route: route.continue_()
+               if route.request.url.startswith((origin + '/', 'blob:', 'data:')) else route.abort())
+
+    def context(script):
+        return page.evaluate('async () => { const ctx = SillyTavern.getContext();' + script + '}')
+
+    def ready():
+        page.wait_for_selector('#extensionsMenuButton', state='attached')
+        page.wait_for_selector('.splash-screen', state='hidden')
+
+    def peel():
+        # The idle animation keeps moving the button between animation frames.
+        box = potato.bounding_box()
+        page.mouse.click(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+
+    def open_wand():
+        page.click('#extensionsMenuButton')
+        page.click('#potatost-wand')
+        potato.wait_for()
+
+    potato = page.locator('#potatost-root .potato')
+    balance = page.locator('#potatost-root #balance')
+    def button(name):
+        return page.locator(f'#potatost-root [data-action="{name}"]')
+
+    page.goto(origin)
+    ready()
+    page.click('#extensions-settings-button .drawer-icon')
+    page.click('#third_party_extension_button')
+    page.fill('dialog[open] .popup-input', endpoint + '/PotatoST')
+    page.click('dialog[open] .popup-button-ok')
+    page.click('dialog[open] :text("Yes, install it")')
+    page.click('#potatost-settings')
+    potato.wait_for()
+    assert balance.inner_text() == '0'
+    peel()
+    potato.press('Space')
+    button('minimize').click()
+    page.click('#potatost-root .restore')
+    button('close').click()
+    assert not potato.is_visible()
+    page.wait_for_timeout(350)
+    if page.is_visible('#rm_extensions_block'):
+        page.click('#extensions-settings-button .drawer-icon')
+    assert not fixture.prompts
+    assert context('return ctx.characters.length') == 2
+
+    # Only the test host sends this message. The fixture blocks its response
+    # until PotatoST accepts enough input to actually complete a potato.
+    context('await ctx.selectCharacterById(0, {switchMenu:false})')
+    before = context('return ctx.chat.length')
+    context('document.querySelector("#api_button").click()')
+    page.wait_for_function("SillyTavern.getContext().onlineStatus === 'LocalTest'")
+    page.fill('#send_textarea', 'Local check')
+    with page.expect_request('**/api/backends/kobold/generate'):
+        page.click('#send_but')
+    open_wand()
+    for _ in range(8):
+        peel()
+    page.wait_for_function("""document.querySelector('#potatost-root')
+        .shadowRoot.querySelector('#balance').textContent !== '0'""")
+    assert len(fixture.prompts) == 1 and 'PotatoST' not in fixture.prompts[0]
+    fixture.resume.set()
+    page.wait_for_function('text => SillyTavern.getContext().chat.at(-1)?.mes === text', arg=RESPONSE)
+    assert context('return ctx.chat.length') == before + 2
+    messages = context('return ctx.chat.map(x => x.mes)')
+    potato.press('Enter')
+    assert messages == context('return ctx.chat.map(x => x.mes)')
+    saved = balance.inner_text()
+    context('await ctx.openCharacterChat("OtherChat")')
+    assert context('return ctx.getCurrentChatId()') == 'OtherChat'
+    context('await ctx.selectCharacterById(1, {switchMenu:false})')
+    assert context('return String(ctx.characterId)') == '1'
+    assert balance.inner_text() == saved
+    button('close').click()
+
+    snapshot(fixture.repository, 2)
+    result = context("""
+        const response = await fetch('/api/extensions/update', {
+            method:'POST', headers:ctx.getRequestHeaders(),
+            body:JSON.stringify({extensionName:'PotatoST',global:false})
+        });
+        return await response.json();
+    """)
+    assert result['isUpToDate'] is False, result
+    page.reload()
+    ready()
+    open_wand()
+    assert balance.inner_text() == saved
+    assert mimes and all('javascript' in mime for mime in mimes)
+    assert len(fixture.prompts) == 1
+    context("const m=await import('/scripts/extensions.js'); await m.disableExtension('third-party/PotatoST',false)")
+    assert page.locator('#potatost-root, #potatost-wand, #potatost-settings').count() == 0
+    assert not errors, errors
+    page.close()
+
+
+def run(browser, checkout, tmp):
+    version = json.loads((checkout / 'package.json').read_text())['version']
+    print(f'SillyTavern {version} · Chromium {browser.version}', flush=True)
+    with ThreadingHTTPServer((HOST, 0), Fixture) as fixture:
+        fixture.resume = threading.Event()
+        fixture.prompts = []
+        fixture.repository = tmp / 'fixtures/PotatoST'
+        snapshot(fixture.repository, 1)
+        endpoint = f'http://{HOST}:{fixture.server_port}'
+        server = tmp / 'SillyTavern'
+        copy_server(checkout, server, endpoint)
+        threading.Thread(target=fixture.serve_forever, daemon=True).start()
+        with socket.socket() as sock:
+            sock.bind((HOST, 0))
+            port = sock.getsockname()[1]
+        with (tmp / 'server.log').open('w+') as log:
+            process = subprocess.Popen(['node', 'server.js', '--port', str(port)], cwd=server,
+                                       stdout=log, stderr=subprocess.STDOUT)
+            try:
+                for _ in range(240):
+                    if process.poll() is not None:
+                        log.seek(0)
+                        raise RuntimeError(log.read()[-2000:])
+                    try:
+                        socket.create_connection((HOST, port), timeout=1).close()
+                        break
+                    except OSError:
+                        time.sleep(0.5)
+                else:
+                    raise TimeoutError('ST startup')
+                try:
+                    exercise(browser, f'http://{HOST}:{port}', endpoint, fixture)
+                except Exception:
+                    if os.environ.get('POTATOST_DEBUG'):
+                        for context in browser.contexts:
+                            for page in context.pages:
+                                page.screenshot(path='st-failure.png')
+                        log.seek(0)
+                        print(log.read()[-2500:])
+                    raise
+                print('PASS', flush=True)
+            finally:
+                fixture.resume.set()
+                process.terminate()
+                process.wait(timeout=15)
+                fixture.shutdown()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=shutil.which('chromium'))
+        for path in sys.argv[1:]:
+            with tempfile.TemporaryDirectory() as temporary:
+                run(browser, Path(path).resolve(), Path(temporary).resolve())
+        browser.close()

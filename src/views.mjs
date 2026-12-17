@@ -1,0 +1,212 @@
+import * as game from './engine.mjs';
+import { art } from './art.mjs';
+import { icon } from './icons.mjs';
+import { THEMES, COLORS, RANGES, FLAGS } from './settings.mjs';
+
+export const shops = { tools:game.TOOLS, auto:game.PRODUCERS, upgrades:game.UPGRADES, prestige:game.PERMANENT };
+export const quantities = [1,10,100,'max'];
+const tabs = ['tools','auto','upgrades'];
+export const nav = ['achievements','prestige','statistics'];
+export const svgArt = name => `<span class="art">${art(name)}</span>`;
+
+export function control(action, symbol, label, cls='') {
+    return `<button data-action="${action}" class="round ${cls}" title="${label}" aria-label="${label}">${icon(symbol)}</button>`;
+}
+
+export function layout(t, standalone) {
+    return `<div class="game">
+        <header>
+            <div class="logo">${svgArt('potato')}<span>Potato<b>ST</b></span></div>
+            <div class="resources">
+                <button class="counter" data-go="statistics" title="${t('balanceLabel')}">
+                    ${svgArt('coin')}<strong id="balance">0</strong>
+                    <span class="speed">${icon('bolt')}<span id="rate"></span></span>
+                </button>
+                <button class="counter crystal" data-go="prestige" title="${t('starchLabel')}">
+                    ${svgArt('prestige')}<strong id="starch">0</strong>
+                </button>
+            </div>
+            <div class="actions">
+                ${control('sound','volume',t('soundOff'))}
+                ${control('settings','settings',t('settingsTab'))}
+                ${control('minimize','minimize',t('minimize'))}
+                ${control('size','expand',t('maximize'))}
+                ${standalone ? '' : control('close','close',t('close'))}
+            </div>
+        </header>
+        <div class="warning" role="alert" hidden></div>
+        <main>
+            <div class="scene" aria-hidden="true"></div>
+            <section class="kitchen" aria-label="${t('peelTab')}">
+                <button class="stage" data-go="stages">${icon('home')}<span></span>${icon('down')}</button>
+                <div class="buffs"></div>
+                <div class="play">
+                    <div class="shade"></div>
+                    <button class="potato" data-action="peel" aria-label="${t('peelAction')}" title="${t('keyboardHint')}">
+                        <span class="sprite"></span>
+                    </button>
+                    <div class="glints" aria-hidden="true">${icon('sparkle').repeat(4)}</div>
+                </div>
+                <div class="toolbox">
+                    <button class="tool" data-go="tools">
+                        <span id="held" class="art"></span>
+                        <span class="meter">
+                            <span class="meter-title"><b></b><strong></strong></span>
+                            <span role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="${t('peelTab')}" class="track"><span></span></span>
+                        </span>
+                    </button>
+                    <button class="tip" data-action="mode" title="${t('mode')}"></button>
+                </div>
+            </section>
+            <aside>
+                <div class="tabs">
+                    <button class="to-peel" data-action="scroll-up" aria-label="${t('peelTab')}">${icon('back')}</button>
+                    ${tabs.map((key,i)=>`<button data-go="${key}">${icon(['tools','auto','bolt'][i])}${t(key+'Tab')}</button>`).join('')}
+                </div>
+                <div class="pane-head" hidden>${control('back','back',t('back'))}<h2></h2></div>
+                <div class="quantities" aria-label="${t('quantity')}" hidden>
+                    ${quantities.map(q=>`<button data-qty="${q}">${q==='max'?t('maxQty'):'×'+q}</button>`).join('')}
+                </div>
+                <div class="list" tabindex="0"></div>
+                <nav>${nav.map(key=>`<button data-go="${key}">${svgArt(key)}${t(key+'Tab')}</button>`).join('')}</nav>
+            </aside>
+        </main>
+        <div class="effects"></div>
+        <div class="toasts" aria-live="polite"></div>
+        <div class="block" hidden></div>
+        <input hidden type="file" accept=".json,application/json" id="import">
+        <input hidden type="file" accept="image/png,image/webp,image/jpeg" id="background">
+        <div class="veil" hidden>
+            <section role="alertdialog" aria-modal="true" aria-labelledby="question">
+                <p id="question"></p>
+                <button data-action="cancel">${t('cancel')}</button>
+                <button class="primary" data-action="confirm">${t('confirm')}</button>
+            </section>
+        </div>
+    </div>`;
+}
+
+function settingsView(t, settings) {
+    const select = (name, keys, names={}) => `<label>${t(name)}<select data-pref="${name}">
+        ${keys.map(k=>`<option value="${k}" ${settings[name]===k?'selected':''}>${names[k] || t(k)}</option>`).join('')}
+    </select></label>`;
+    const range = key => `<label>${t(key)}<input type="range" min="${RANGES[key][0]}" max="${RANGES[key][1]}" data-pref="${key}" value="${settings[key]}"><output>${settings[key]}%</output></label>`;
+    const flag = key => `<label>${t(key)}<input type="checkbox" data-pref="${key}" ${settings[key]?'checked':''} ${key==='vibrate' && !navigator.vibrate ? 'disabled':''}></label>`;
+    return `<div class="prefs">
+        ${select('language',['auto','ru','en'],{auto:t('autoLocale'),ru:'Русский',en:'English'})}
+        ${select('mode',['click','swipe'])}
+        <p>${t('keyboardHint')}</p>
+        <h3>${t('feedback')}</h3>
+        ${FLAGS.map(flag).join('')}
+        ${navigator.vibrate ? '' : `<p>${t('vibrationHint')}</p>`}
+        ${range('volume')}${range('intensity')}
+        <h3>${t('visuals')}</h3>
+        ${select('theme',THEMES)}
+        ${range('potatoScale')}${range('uiScale')}
+        ${COLORS.map(key=>`<label>${t(key)}<input type="color" data-pref="${key}" value="${settings[key] || '#ffdd88'}"></label>`).join('')}
+        <button data-action="resetLook">${t('resetLook')}</button>
+        <button data-action="background">${t('background')}</button>
+        ${settings.background ? `<button data-action="clearImage">${t('clearImage')}</button>` : ''}
+        <p>${t('imageHint')}</p>
+        <h3>${t('data')}</h3>${saveButtons(t)}
+    </div>`;
+}
+
+export function saveButtons(t) {
+    return `<button data-action="exportSave">${t('exportSave')}</button>
+        <button data-action="importSave">${t('importSave')}</button>
+        <button data-action="resetSave" class="danger">${t('resetSave')}</button>`;
+}
+
+function rows(items) {
+    return items.map(({id})=>`<article data-item="${id}">
+        ${svgArt(id)}
+        <div class="copy"><h3></h3><span></span><small></small></div>
+        <button class="price" data-buy="${id}"><b></b></button>
+    </article>`).join('');
+}
+
+function summary(title, value) {
+    return `<div class="stat"><span>${title}</span> <b>${value}</b></div>`;
+}
+
+export function renderPage(page, s, t, fmt) {
+    switch (page) {
+        case 'auto':
+        case 'tools':
+        case 'upgrades':
+            return rows(shops[page]);
+        case 'settings':
+            return settingsView(t,s.settings);
+        case 'stages':
+            return summary(t('cycleLabel'),fmt(s.cycle)) + game.STAGES.map(({id,unlock},i) =>
+                `<article class="stage-row ${game.stage(s)===i?'current':''}"><b>${i+1}</b>
+                    <h3>${t(id)}</h3><span>${fmt(unlock)} ${icon(s.cycle>=unlock?'check':'lock')}</span>
+                </article>`).join('');
+        case 'achievements':
+            return summary(t('complete'),s.achievements.length+' / '+game.ACHIEVEMENTS.length) +
+                game.ACHIEVEMENTS.map(({id}) => `<article class="achievement ${s.achievements.includes(id)?'earned':''}">
+                    ${svgArt(id)}<div class="copy"><h3>${t(id)}</h3><span>${t(id+'Desc')}</span></div>
+                    ${icon(s.achievements.includes(id)?'check':'lock')}
+                </article>`).join('');
+        case 'statistics': {
+            const pct = number => Math.round(number*100)+'%';
+            const values = {
+                cycleStat: fmt(s.cycle), lifetimeStat: fmt(s.lifetime), manualStat: fmt(s.manual),
+                autoStat: fmt(s.auto), rateStat: fmt(game.rate(s)), powerStat: game.power(s)+' / '+game.WORK,
+                critStat: pct(game.criticalChance(s)), critCount: s.crits, specialStat: pct(game.specialChance(s)),
+                goldStat: s.golds, offlineStat: game.offlineHours(s)+' '+t('hours'), resetsStat: s.resets,
+                starchLabel: fmt(s.starch * game.UNIT),
+            };
+            return Object.entries(values).map(([label,value]) => summary(t(label),value)).join('');
+        }
+        case 'prestige':
+            return `<div class="rebirth">
+                ${summary(t('starchLabel'),fmt(s.starch*game.UNIT))}
+                <p>${t('prestigeInfo')}</p>
+                <span>${t('toUnlock')} · ${fmt(game.PRESTIGE_THRESHOLD)}</span>
+                <p>${t('reward')} <strong id="reward"></strong></p>
+                <button class="primary" data-action="cycle">${t('cycleAction')}</button>
+            </div><h3 class="subhead">${t('permanentHeading')}</h3>${rows(game.PERMANENT)}`;
+    }
+}
+
+export function refreshRows(list, page, s, t, fmt, quantity) {
+    const permanent = page === 'prestige', auto = page === 'auto';
+    if (permanent) {
+        const reward = game.prestigeReward(s);
+        list.querySelector('#reward').textContent = '+'+fmt(reward * game.UNIT);
+        list.querySelector('[data-action="cycle"]').disabled = !reward;
+    }
+    const items = shops[page];
+    const nodes = list.querySelectorAll('[data-item]');
+    nodes.forEach((node,index) => {
+        const item = items[index], {id} = item;
+        const q = game.quote(s,id,auto ? quantity : 1);
+        const price = fmt(permanent ? q.cost*game.UNIT : q.cost);
+        const label = q.owned ? (page==='tools' && s.tool===index ? t('equipped'):t('bought')) : price;
+        const key = [label,q.canBuy,q.owned,q.unlocked,q.count,auto && game.producerRate(s,id),auto && s.producers[id]].join('/');
+        if (node.dataset.key === key) return;
+        node.dataset.key = key;
+        const button = node.querySelector('button');
+        const title = t(id);
+        const count = auto ? ' · '+s.producers[id] : permanent ? ' · '+s.permanent[id]+'/'+item.max : '';
+        node.querySelector('h3').textContent = title+count;
+        node.querySelector('.copy span').textContent = auto
+            ? '+'+fmt(game.producerRate(s,id))+'/'+t('perSecond')+' '+t('fromEach')
+            : t(id+'Desc');
+        let note = '';
+        if (!q.unlocked) {
+            if (auto) note = t('unlockAt')+' '+fmt(item.unlock);
+            if (item.producer) note = t('needProducer')+' '+t(item.producer);
+        } else if (auto && quantity==='max') note = t('buyLabel')+' ×'+q.count;
+        node.querySelector('small').textContent = note;
+        node.classList.toggle('locked', !q.unlocked);
+        node.classList.toggle('owned', q.owned);
+        button.disabled = !q.canBuy;
+        button.title = !q.unlocked && page==='tools' ? t('needPrevious') : t('buyLabel')+' · '+title;
+        button.setAttribute('aria-label',`${title} · ${label}`);
+        button.innerHTML = (q.owned ? icon('check') : svgArt(permanent?'prestige':'coin'))+'<b>'+label+'</b>';
+        button.classList.toggle('small',label.length>6);
+    });
+}
