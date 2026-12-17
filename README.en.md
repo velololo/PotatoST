@@ -18,14 +18,14 @@ Version 0.1.0 was tested with SillyTavern 1.18.0, 1.19.0 and 1.19.1 in Chromium 
 
 Install on the device that runs the SillyTavern server. You can play from any supported browser connected to that server. PotatoST needs no npm packages, build step or other extension.
 
-**Private repository access.** While the repository is private, you need GitHub read access. If the Git client on your ST server cannot clone private repositories, use [ZIP installation](#zip-installation). Keep passwords and tokens out of the installation URL. ST may log that address.
-
 ### SillyTavern extension manager
 
 1. In SillyTavern, open **Extensions → Install extension**.
-2. Paste `https://github.com/velololo/PotatoST`. Enter `development` in **Branch or tag name**. This branch contains the extension manifest.
+2. Paste `https://github.com/velololo/PotatoST`. Enter `development` in **Branch or tag name**.
 3. Check that the owner is `velololo`, confirm the installation and reload SillyTavern.
 4. Choose **PotatoST** in the magic wand menu next to the message box or in the **Extensions** panel.
+
+The public repository requires no GitHub token. If Git is unavailable on the server, use [ZIP installation](#zip-installation).
 
 ### ZIP installation
 
@@ -90,7 +90,7 @@ Use **Settings → Progress → Export JSON** to back up the game, including app
 
 ## Tests and development
 
-Integration tests ran against local SillyTavern servers with a local Git repository and a simulated, non-streaming Kobold backend. The ZIP installation and profile separation tests ran on ST 1.19.1. Touch input was emulated. Physical Android devices, Termux, Windows and private GitHub authentication were outside the test matrix.
+Integration tests ran against local SillyTavern servers with a local Git repository and a simulated, non-streaming Kobold backend. The ZIP installation and profile separation tests ran on ST 1.19.1. Touch input was emulated. Physical Android devices, Termux and Windows were outside the test matrix.
 
 The engine in `src/engine.mjs` runs without a browser. `src/config.mjs` holds the economy parameters. The SillyTavern adapter lives in `index.js`, and the Shadow DOM interface is in `src/ui.mjs`, `src/views.mjs` and `style.css`.
 
