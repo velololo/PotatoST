@@ -263,6 +263,57 @@ def advanced(page):
     print('PASS prestige preview and reset, permanent upgrade, achievements and stages',flush=True)
 
 
+def stages(page):
+    # Inspect each scene at its unlock threshold before peeling the potato.
+    # Start with a clean save so a custom background cannot hide the scene.
+    levels, variants, themes = page.evaluate("""async () => {
+        const {STAGES, SPECIAL} = await import('./src/config.mjs');
+        const {UNIT} = await import('./src/bignumber.mjs');
+        const {THEMES} = await import('./src/settings.mjs');
+        const {translator} = await import('./src/i18n.mjs');
+        const t = translator('ru');
+        return [STAGES.map(s => [Number(s.unlock / UNIT), t(s.id)]), SPECIAL.variants, THEMES];
+    }""")
+    assert len(levels) == 10 and len(variants) == 7 and len(themes) == 5
+    settings = get_save(page)['settings']
+    scenes = set()
+    for i, (threshold, name) in enumerate(levels):
+        variant = variants[i-1] if 1 <= i <= len(variants) else 'normal'
+        theme = themes[i % len(themes)]
+        potato = dict(seed=731+i, variant=variant, spans=None, used=0)
+        seed(page, threshold, potato=potato, settings=dict(settings, theme=theme, sound=False))
+        expect(page.locator('.stage span')).to_have_text(name)
+        expect(page.locator('.game')).to_have_attribute('data-theme', theme)
+        expect(page.locator('.scene > svg')).to_be_visible()
+        expect(page.locator(f'.sprite mask[id$="-{variant}-mask"]')).to_have_count(1)
+        # A broken local SVG reference can leave a whole object invisible
+        # without raising a page error.
+        missing = page.evaluate("""() => {
+            const root = part('.game');
+            const refs = root.querySelectorAll('.scene use, .scene [fill], .scene [stroke], .tuber [mask], .tuber [clip-path]');
+            const ids = new Set([...root.querySelectorAll('[id]')].map(node => node.id));
+            const missing = [];
+            for (const node of refs) {
+                for (const {name, value} of node.attributes) {
+                    if (name === 'href' && value.startsWith('#') && !ids.has(value.slice(1))) missing.push(value);
+                    if (value.startsWith('url(#') && !ids.has(value.slice(5,-1))) missing.push(value);
+                }
+            }
+            return missing;
+        }""")
+        assert not missing, (name, missing)
+        scenes.add(page.locator('.scene').inner_html())
+        page.locator('.potato').click()
+        expect(page.locator('.track')).to_have_attribute('aria-valuenow', '13')
+        action(page,'minimize').click()
+        saved = get_save(page)
+        assert saved['potato']['variant'] == variant and saved['potato']['used'] > 0
+        assert int(saved['cycle']) == threshold * 1_000_000
+    assert len(scenes) == len(levels)
+    page.context.close()
+    print('PASS 10 distinct scenes, SVG references, 7 special potatoes, 5 themes and manual peeling', flush=True)
+
+
 def sizes(page):
     saved = get_save(page)
     seed(page, 10**32, producers={name:121 for name in saved['producers']},
@@ -301,6 +352,7 @@ def main():
                 advanced(page)
                 sizes(page)
                 page.context.close()
+                stages(start(browser,origin,errors))
                 browser.close()
         finally:
             server.shutdown()
